@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Download, Upload, MessageCircle, Save, CheckCheck, RotateCcw, Trash2, Pencil, CalendarDays, Copy } from "lucide-react";
+import { Download, Upload, MessageCircle, Save, CheckCheck, RotateCcw, Trash2, Pencil, Copy, ScanText } from "lucide-react";
 import { api, API, downloadCSV, dash, fmtDate, Panel, Tabs, Modal, RefreshButton, useNotify } from "./DashboardShared";
 
 /* All data on these pages comes from the Node/Express API (SQL Server). No mock data, no localStorage. */
@@ -13,7 +13,7 @@ export const lectureTime = (s, e) => (s && e ? `${to12(s)} - ${to12(e)}` : "—"
 const takenTime = (v) => (v ? to12(String(v).slice(11, 16)) : "—");
 const dmy = (k) => (k ? String(k).slice(0, 10).split("-").reverse().join("-") : "—");
 
-function useApi(path, query, deps = []) {
+export function useApi(path, query, deps = []) {
   const [state, setState] = useState({ data: null, loading: true, error: null });
   const qKey = JSON.stringify(query || {});
   const depKey = JSON.stringify(deps);
@@ -26,7 +26,7 @@ function useApi(path, query, deps = []) {
   return { ...state, reload: load };
 }
 
-function Sel({ label, value, onChange, options, all = "All", required }) {
+export function Sel({ label, value, onChange, options, all = "All", required }) {
   return (
     <label className="dash-field">
       <span>{label}</span>
@@ -37,7 +37,7 @@ function Sel({ label, value, onChange, options, all = "All", required }) {
     </label>
   );
 }
-const Err = ({ msg }) => (msg ? <div className="dash-form-error" role="alert">{msg}</div> : null);
+export const Err = ({ msg }) => (msg ? <div className="dash-form-error" role="alert">{msg}</div> : null);
 
 /* =====================================================================
    ADMIN: Classes / Sections / Subjects
@@ -140,6 +140,83 @@ const mostRecentDayDate = (dayOfWeek) => {
   return date.toLocaleDateString("en-CA");
 };
 
+/* ---------- Timetable image (additive) ---------- */
+function TimetableImg({ img }) {
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  // bytes come from the dedicated binary endpoint (needs the login token, so fetched then shown via an object URL)
+  useEffect(() => {
+    let url = "", dead = false;
+    setSrc(""); setFailed(false);
+    (async () => {
+      try {
+        const res = await fetch(`${API}/timetable/image/file?classId=${img.classId}&sectionId=${img.sectionId}&v=${encodeURIComponent(img.uploadedAt || "")}`,
+          { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } });
+        if (!res.ok) throw new Error("load failed");
+        const blob = await res.blob();
+        if (dead) return;
+        url = URL.createObjectURL(blob); setSrc(url);
+      } catch { if (!dead) setFailed(true); }
+    })();
+    return () => { dead = true; if (url) URL.revokeObjectURL(url); };
+  }, [img.classId, img.sectionId, img.uploadedAt]);
+  return <div style={{ padding: 16, textAlign: "center" }}>
+    {failed ? <div className="dash-empty">The timetable image could not be loaded.</div> : !src ? <div className="dash-empty">Loading image…</div> : (
+      <a href={src} target="_blank" rel="noreferrer"><img src={src} alt={`Timetable ${img.className || ""} ${img.sectionName || ""}`} style={{ maxWidth: "100%", height: "auto", borderRadius: 8 }} /></a>
+    )}
+    <div className="dash-muted" style={{ marginTop: 8 }}>{img.className && `${img.className} / ${img.sectionName} · `}{img.fileName} · Uploaded {dmy(img.uploadedAt)}</div>
+  </div>;
+}
+
+export function TimetableImagePanel({ classId, sectionId, onExtract, extracting, onChanged }) {
+  const notify = useNotify();
+  const image = useApi("/timetable/admin/image", { classId, sectionId });
+  const [busy, setBusy] = useState(false);
+  const img = image.data;
+  const upload = (e) => {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) return notify("Upload a PNG, JPG or WEBP image.", "error");
+    if (file.size > 5 * 1024 * 1024) return notify("Image must be smaller than 5 MB.", "error");
+    const reader = new FileReader();
+    reader.onload = async () => {
+      setBusy(true);
+      try { notify((await api("/timetable/admin/image", { method: "PUT", body: { classId, sectionId, fileName: file.name, dataUrl: reader.result } })).message); await image.reload(); onChanged?.(); }
+      catch (err) { notify(err.message, "error"); }
+      setBusy(false);
+    };
+    reader.readAsDataURL(file);
+  };
+  const remove = async () => {
+    if (!window.confirm("Delete this timetable image?")) return;
+    setBusy(true);
+    try { notify((await api("/timetable/admin/image", { method: "DELETE", query: { classId, sectionId } })).message); await image.reload(); onChanged?.(); }
+    catch (err) { notify(err.message, "error"); }
+    setBusy(false);
+  };
+  return (
+    <Panel title="Timetable Image" sub="Upload a timetable picture for the selected class and section (PNG, JPG or WEBP, max 5 MB)"
+      right={<div className="dash-head-actions">
+        <label className="dash-primary-btn sm" style={{ cursor: "pointer" }}><Upload size={14} /> {img ? "Replace image" : "Upload image"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={upload} /></label>
+        {img && onExtract && <button className="dash-ghost-btn sm" disabled={busy || extracting} onClick={onExtract} title="Read this image and prepare draft timetable entries for you to review. Nothing is saved yet."><ScanText size={14} /> {extracting ? "Reading image…" : "Extract Timetable Data"}</button>}
+        {img && <button className="dash-ghost-btn sm danger" disabled={busy} onClick={remove}><Trash2 size={13} /> Delete</button>}
+      </div>}>
+      {image.error ? <div className="dash-empty">{image.error}</div> : image.loading ? <div className="dash-empty">Loading image…</div> : img ? <TimetableImg img={img} /> : <div className="dash-empty">No timetable image uploaded for this class and section.</div>}
+    </Panel>
+  );
+}
+
+/* Read-only viewer for Teacher (list) and Student (single) */
+export function TimetableImageViewer({ role }) {
+  const res = useApi(role === "Teacher" ? "/timetable/teacher/images" : "/timetable/student/image");
+  const list = role === "Teacher" ? (Array.isArray(res.data) ? res.data : []) : (res.data ? [res.data] : []);
+  return (
+    <Panel title="Timetable Image" sub={role === "Teacher" ? "Timetable images for your classes and sections" : "Timetable image for your class and section"}>
+      {res.loading ? <div className="dash-empty">Loading image…</div> : res.error ? <div className="dash-empty">No timetable image available.</div> : !list.length ? <div className="dash-empty">No timetable image uploaded yet.</div> : list.map((img) => <TimetableImg key={`${img.classId}-${img.sectionId}`} img={img} />)}
+    </Panel>
+  );
+}
+
 export function TimetableManagementPage() {
   const notify = useNotify();
   const classes = useApi("/classes");
@@ -152,6 +229,8 @@ export function TimetableManagementPage() {
   const [targetSectionId, setTargetSectionId] = useState("");
   const [teacherMapping, setTeacherMapping] = useState({});
   const [editing, setEditing] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [extracting, setExtracting] = useState(false);
   const schedule = useApi("/timetable/admin", { classId, sectionId });
   const sectionOptions = (sections.data || []).filter((s) => String(s.ClassID) === String(classId)).map((s) => ({ value: s.SectionID, label: s.SectionName }));
   const targetSectionOptions = (sections.data || []).filter((s) => String(s.ClassID) === String(targetClassId)).map((s) => ({ value: s.SectionID, label: s.SectionName }));
@@ -161,6 +240,16 @@ export function TimetableManagementPage() {
     setTeacherMapping(Object.fromEntries(sourceTeachers.map((teacher) => [String(teacher.id), String(teacher.id)])));
   }, [entries]);
   const refresh = () => schedule.reload();
+
+  /* OCR the stored image into DRAFT rows (nothing is saved here) */
+  const extract = async () => {
+    setExtracting(true);
+    try {
+      setDraft({ ...(await api("/timetable/admin/image/extract", { method: "POST", body: { classId, sectionId } })), forClass: String(classId), forSection: String(sectionId), at: Date.now() });
+      setTimeout(() => document.getElementById("timetable-extract-review")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
+    } catch (e) { notify(e.message, "error"); }
+    setExtracting(false);
+  };
 
   const remove = async (entry) => {
     if (!window.confirm(`Delete Period ${entry.Period} on ${WEEK_DAYS[Number(entry.DayOfWeek) - 1]?.label}?`)) return;
@@ -201,6 +290,18 @@ export function TimetableManagementPage() {
         )}
       </Panel>
 
+      {classId && sectionId && <TimetableImagePanel classId={classId} sectionId={sectionId} onExtract={extract} extracting={extracting} onChanged={() => setDraft(null)} />}
+
+      {classId && sectionId && draft && draft.forClass === String(classId) && draft.forSection === String(sectionId) && (
+        <TimetableExtractReview key={draft.at} draft={draft} classId={classId} sectionId={sectionId} subjects={subjects.data || []} teachers={teachers.data || []}
+          onClose={() => setDraft(null)}
+          onSaved={async (saved, failed, remaining) => {
+            notify(failed ? `Saved ${saved} entr${saved === 1 ? "y" : "ies"}; ${failed} could not be saved - see the rows below.` : `Saved ${saved} timetable entr${saved === 1 ? "y" : "ies"}.`, failed ? "error" : undefined);
+            await refresh();
+            if (!remaining) setDraft(null);
+          }} />
+      )}
+
       {classId && sectionId && (
         <Panel title="Copy Timetable" sub="Copy a complete weekly timetable to an empty section; conflicts are rejected without overwriting entries">
           <div className="dash-filters">
@@ -214,6 +315,114 @@ export function TimetableManagementPage() {
       )}
       {editing && <TimetableEntryModal entry={editing} classId={classId} sectionId={sectionId} subjects={subjects.data || []} teachers={teachers.data || []} onClose={() => setEditing(null)} onSaved={async (message) => { setEditing(null); notify(message); await refresh(); }} />}
     </>
+  );
+}
+
+/* ---------- Timetable image -> draft entries review (additive) ----------
+   Shows what the OCR found as editable rows using the SAME fields as the "Add entry" dialog
+   (day, period, start/end, subject, teacher). Nothing is stored until the Admin presses Save; each ticked,
+   conflict-free row is then saved through the existing POST /timetable/admin/entries API (full server validation). */
+const hhmm = (t) => String(t || "").slice(0, 5);
+const toMin = (t) => { const m = /^(\d{2}):(\d{2})/.exec(String(t || "")); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+const overlaps = (a0, a1, b0, b1) => a0 < b1 && a1 > b0;
+
+function checkRow(row, existing, others, batch) {
+  const day = Number(row.dayOfWeek), period = Number(row.period), s = toMin(row.startTime), e = toMin(row.endTime);
+  const missing = [];
+  if (!row.subjectId) missing.push("subject");
+  if (!row.teacherUserId) missing.push("teacher");
+  if (s === null || e === null) missing.push("start and end time");
+  if (!Number.isInteger(period) || period < 1 || period > 12) missing.push("period (1-12)");
+  if (missing.length) return { kind: "incomplete", text: `Select ${missing.join(", ")}` };
+  if (s >= e) return { kind: "incomplete", text: "End time must be after start time" };
+  const label = (x) => `${x.SubjectName} (${x.TeacherName})`;
+  const same = existing.find((x) => Number(x.DayOfWeek) === day && Number(x.Period) === period);
+  if (same) {
+    const identical = String(same.SubjectID) === String(row.subjectId) && String(same.TeacherUserID) === String(row.teacherUserId) && hhmm(same.StartTime) === row.startTime && hhmm(same.EndTime) === row.endTime;
+    return identical ? { kind: "exists", text: "Already in the timetable" } : { kind: "conflict", text: `Slot already used by ${label(same)}` };
+  }
+  const clash = existing.find((x) => Number(x.DayOfWeek) === day && overlaps(s, e, toMin(x.StartTime), toMin(x.EndTime)));
+  if (clash) return { kind: "conflict", text: `Overlaps Period ${clash.Period}: ${label(clash)}` };
+  const busy = [...existing, ...others].find((x) => String(x.TeacherUserID) === String(row.teacherUserId) && Number(x.DayOfWeek) === day && (Number(x.Period) === period || overlaps(s, e, toMin(x.StartTime), toMin(x.EndTime))));
+  if (busy) return { kind: "conflict", text: `Teacher already teaches ${busy.ClassName} ${busy.SectionName} (Period ${busy.Period}, ${hhmm(busy.StartTime)}-${hhmm(busy.EndTime)})` };
+  const dup = batch.find((x) => x !== row && Number(x.dayOfWeek) === day && Number(x.period) === period);
+  if (dup) return { kind: "conflict", text: "Same day and period as another ticked row" };
+  const tb = batch.find((x) => x !== row && String(x.teacherUserId) === String(row.teacherUserId) && Number(x.dayOfWeek) === day && (Number(x.period) === period || overlaps(s, e, toMin(x.startTime) ?? -1, toMin(x.endTime) ?? -1)));
+  if (tb) return { kind: "conflict", text: "Same teacher is in another ticked row at that time" };
+  return { kind: "ok", text: "Ready to save" };
+}
+
+function TimetableExtractReview({ draft, classId, sectionId, subjects, teachers, onClose, onSaved }) {
+  const [rows, setRows] = useState(() => draft.rows.map((r, i) => ({ ...r, key: i, include: !(r.flags || []).length, error: "" })));
+  const [existing, setExisting] = useState(draft.existing || []);
+  const [busy, setBusy] = useState(false);
+  const others = draft.otherEntries || [];
+  const patch = (key, p) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p, error: "" } : r)));
+  const batch = rows.filter((r) => r.include);
+  const status = (r) => checkRow(r, existing, others, batch);
+  const checked = rows.map((r) => ({ r, st: status(r) }));
+  const ready = checked.filter(({ r, st }) => r.include && st.kind === "ok");
+  const flagged = rows.filter((r) => (r.flags || []).length).length;
+  const blocked = checked.filter(({ st }) => st.kind === "conflict" || st.kind === "exists").length;
+
+  const save = async () => {
+    if (!ready.length) return;
+    if (!window.confirm(`Save ${ready.length} timetable entr${ready.length === 1 ? "y" : "ies"} for this class and section?`)) return;
+    setBusy(true);
+    const done = new Set(), failed = {}, added = [];
+    for (const { r } of ready) {
+      try {
+        await api("/timetable/admin/entries", { method: "POST", body: { classId, sectionId, teacherUserId: r.teacherUserId, subjectId: r.subjectId, dayOfWeek: r.dayOfWeek, period: Number(r.period), startTime: r.startTime, endTime: r.endTime } });
+        done.add(r.key);
+        added.push({ DayOfWeek: Number(r.dayOfWeek), Period: Number(r.period), TeacherUserID: r.teacherUserId, SubjectID: r.subjectId,
+          SubjectName: subjects.find((s) => String(s.SubjectID) === String(r.subjectId))?.SubjectName, TeacherName: teachers.find((t) => String(t.UserId) === String(r.teacherUserId))?.FullName,
+          StartTime: r.startTime, EndTime: r.endTime });
+      } catch (e) { failed[r.key] = e.message; }
+    }
+    setRows((rs) => rs.filter((r) => !done.has(r.key)).map((r) => (failed[r.key] ? { ...r, error: failed[r.key], include: false } : r)));
+    setExisting((ex) => [...ex, ...added]);
+    setBusy(false);
+    await onSaved(done.size, Object.keys(failed).length, rows.length - done.size);
+  };
+
+  const pillClass = { ok: "present", conflict: "absent", exists: "none", incomplete: "none" };
+  return (
+    <Panel id="timetable-extract-review" title="Extracted Timetable - review before saving"
+      sub={`${rows.length} row${rows.length === 1 ? "" : "s"} read from the image · ${ready.length} ready to save · ${flagged} need review · ${blocked} already exist / conflict. Nothing is saved until you click Save.`}
+      right={<div className="dash-head-actions">
+        <button className="dash-ghost-btn sm" disabled={busy} onClick={onClose}>Discard</button>
+        <button className="dash-primary-btn sm" disabled={busy || !ready.length} onClick={save}><Save size={14} /> {busy ? "Saving…" : `Save ${ready.length} entr${ready.length === 1 ? "y" : "ies"}`}</button>
+      </div>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "0 20px 12px" }}>
+        {(draft.warnings || []).map((w) => <div key={w} className="dash-notice">{w}</div>)}
+        {!rows.length && <div className="dash-empty">No timetable rows could be read from this image. Use "+ Add entry" in the weekly timetable to add them manually.</div>}
+        {!!rows.length && <span className="dash-muted">Compare each row with the image above. Rows marked "needs review" start unticked - correct them, then tick the box to include them. Ticked rows that already exist or conflict are not saved.</span>}
+      </div>
+      {!!rows.length && (
+        <div className="dash-table-wrap"><table className="dash-table">
+          <thead><tr><th>Save</th><th>Day</th><th>Period</th><th>Start</th><th>End</th><th>Subject</th><th>Teacher</th><th>Status</th><th /></tr></thead>
+          <tbody>{checked.map(({ r, st }) => (
+            <tr key={r.key} className={(r.flags || []).length || r.error ? "dash-dirty" : ""}>
+              <td><input type="checkbox" aria-label="Include this row" checked={r.include} disabled={busy} onChange={(e) => patch(r.key, { include: e.target.checked })} /></td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><select aria-label="Day" value={r.dayOfWeek} disabled={busy} onChange={(e) => patch(r.key, { dayOfWeek: Number(e.target.value) })}>{WEEK_DAYS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}</select></label></td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><input type="number" min="1" max="12" aria-label="Period" style={{ width: 70 }} value={r.period} disabled={busy} onChange={(e) => patch(r.key, { period: e.target.value })} /></label></td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><input type="time" aria-label="Start time" value={r.startTime} disabled={busy} onChange={(e) => patch(r.key, { startTime: e.target.value })} /></label></td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><input type="time" aria-label="End time" value={r.endTime} disabled={busy} onChange={(e) => patch(r.key, { endTime: e.target.value })} /></label></td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><select aria-label="Subject" value={r.subjectId} disabled={busy} onChange={(e) => patch(r.key, { subjectId: e.target.value })}><option value="">Select subject</option>{subjects.map((s) => <option key={s.SubjectID} value={s.SubjectID}>{s.SubjectName}</option>)}</select></label>
+                {r.rawSubject && <div className="dash-muted" style={{ fontSize: ".74rem" }}>Image: {r.rawSubject}</div>}</td>
+              <td><label className="dash-field" style={{ minWidth: 0 }}><select aria-label="Teacher" value={r.teacherUserId} disabled={busy} onChange={(e) => patch(r.key, { teacherUserId: e.target.value })}><option value="">Select teacher</option>{teachers.map((t) => <option key={t.UserId} value={t.UserId}>{t.FullName}</option>)}</select></label>
+                {r.rawTeacher && <div className="dash-muted" style={{ fontSize: ".74rem" }}>Image: {r.rawTeacher}</div>}</td>
+              <td style={{ whiteSpace: "normal", minWidth: 200, maxWidth: 300 }}>
+                <span className={`dash-pill ${pillClass[st.kind]}`}>{st.kind === "ok" ? (r.include ? "Ready" : "Not ticked") : st.kind === "exists" ? "Already exists" : st.kind === "conflict" ? "Conflict" : "Incomplete"}</span>
+                {st.kind !== "ok" && <div style={{ fontSize: ".78rem", marginTop: 4 }}>{st.text}</div>}
+                {(r.flags || []).length > 0 && <div className="dash-muted" style={{ fontSize: ".76rem", marginTop: 4 }}>Needs review: {r.flags.join(" · ")}</div>}
+                {r.error && <div className="dash-form-error" role="alert" style={{ marginTop: 4 }}>{r.error}</div>}
+              </td>
+              <td><button className="dash-ghost-btn sm danger" disabled={busy} title="Remove this row from the draft (does not touch saved entries)" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 size={13} /></button></td>
+            </tr>))}
+          </tbody></table></div>
+      )}
+    </Panel>
   );
 }
 
@@ -324,6 +533,7 @@ export function TeacherTimetablePage({ onTakeAttendance }) {
   const schedule = useApi("/timetable/teacher/me");
   const entries = Array.isArray(schedule.data) ? schedule.data : [];
   return (
+    <>
     <Panel title="My Timetable" sub={schedule.loading ? "Loading…" : `${entries.length} scheduled period${entries.length === 1 ? "" : "s"}`} right={<RefreshButton onClick={schedule.reload} busy={schedule.loading} />}>
       {schedule.error ? <div className="dash-empty">{schedule.error}</div> : schedule.loading ? <div className="dash-empty">Loading your timetable…</div> : !entries.length ? <div className="dash-empty">No timetable assigned yet.</div> : (
         <div className="dash-stack">{WEEK_DAYS.map((day) => {
@@ -336,6 +546,8 @@ export function TeacherTimetablePage({ onTakeAttendance }) {
         })}</div>
       )}
     </Panel>
+    <TimetableImageViewer role="Teacher" />
+    </>
   );
 }
 
@@ -348,7 +560,6 @@ export function MyClassesPage({ scheduledEntry = null, onExitSchedule }) {
   const [choices, setChoices] = useState({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [wa, setWa] = useState([]);
   const [abs, setAbs] = useState([]);
   const [showAll, setShowAll] = useState(false);
   const today = new Date().toLocaleDateString("en-CA");
@@ -391,7 +602,6 @@ export function MyClassesPage({ scheduledEntry = null, onExitSchedule }) {
       const r = await api("/attendance/mark-bulk", { method: "POST", body: { ...attendanceTarget, date, records: pending.map((s) => ({ studentId: s.StudentID, status: choices[s.StudentID] })) } });
       notify(r.message, r.failed?.length ? "info" : "success");
       r.failed?.forEach((f) => notify(f.reason, "error"));
-      setWa(r.notifications || []);
       if ((r.notifications || []).length) setShowAll(true);
       await loadRoster(); mine.reload();
     } catch (e) { notify(e.message, "error"); }
@@ -422,7 +632,7 @@ export function MyClassesPage({ scheduledEntry = null, onExitSchedule }) {
   if (active) {
     const a = roster?.assignment || active;
     const leave = () => {
-      setSel(null); setRoster(null); setWa([]); setAbs([]); setShowAll(false);
+      setSel(null); setRoster(null); setAbs([]); setShowAll(false);
       if (isScheduled) onExitSchedule?.();
     };
     return (
@@ -432,7 +642,7 @@ export function MyClassesPage({ scheduledEntry = null, onExitSchedule }) {
         right={<button className="dash-ghost-btn" onClick={leave}>{isScheduled ? "← My Timetable" : "← My Classes"}</button>}
       >
         <div className="dash-filters">
-          <label className="dash-field"><span>Date</span><input type="date" max={today} value={date} onChange={(e) => { setDate(e.target.value || today); setWa([]); }} /></label>
+          <label className="dash-field"><span>Date</span><input type="date" max={today} value={date} onChange={(e) => setDate(e.target.value || today)} /></label>
           <button className="dash-ghost-btn" onClick={() => setChoices(Object.fromEntries(students.map((s) => [s.StudentID, "Present"])))}><CheckCheck size={14} /> All present</button>
           <button className="dash-ghost-btn" onClick={() => setChoices(Object.fromEntries(students.map((s) => [s.StudentID, "Absent"])))}>All absent</button>
           <button className="dash-ghost-btn" onClick={() => setChoices({})}><RotateCcw size={14} /> Reset</button>
@@ -516,8 +726,8 @@ function WhatsAppList({ items }) {
    IMPORT (students / attendance) - CSV, XLS, XLSX -> server -> SQL Server
    ===================================================================== */
 const TEMPLATES = {
-  students: { file: "students-template.csv", head: ["StudentID", "RollNumber", "Name", "Class", "Section", "ParentName", "ParentPhone"], row: ["", "101", "Rahul Sharma", "10", "A", "Suresh Sharma", "9876543210"] },
-  attendance: { file: "attendance-template.csv", head: ["StudentID", "RollNumber", "Class", "Section", "Subject", "Teacher", "Period", "Date", "LectureStartTime", "LectureEndTime", "Status", "AttendanceTakenAt"], row: ["", "101", "10", "A", "Mathematics", "rahul.sir", "2", "2026-09-29", "10:00", "10:45", "Present", "2026-09-29 10:12:35"] },
+  students: { file: "students-template.csv", head: ["StudentID", "RollNumber", "Name", "Class", "Section", "ParentName", "ParentPhone"], row: ["", "101", "Sample Student", "10", "A", "Sample Guardian", ""] },
+  attendance: { file: "attendance-template.csv", head: ["StudentID", "RollNumber", "Class", "Section", "Subject", "Teacher", "Period", "Date", "LectureStartTime", "LectureEndTime", "Status", "AttendanceTakenAt"], row: ["", "101", "10", "A", "Mathematics", "sample.teacher", "2", "2026-09-29", "10:00", "10:45", "Present", "2026-09-29 10:12:35"] },
 };
 
 const toBase64 = (file) => new Promise((res, rej) => {
@@ -532,14 +742,30 @@ export function ImportPage({ kind, onDone }) {
   const t = TEMPLATES[kind];
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [contentBase64, setContentBase64] = useState("");
   const [res, setRes] = useState(null);
   const [err, setErr] = useState("");
 
-  const run = async () => {
+  const previewFile = async () => {
     if (!file) return setErr("Choose a .csv, .xls or .xlsx file first.");
+    if (file.size > 10 * 1024 * 1024) return setErr("Files must be 10 MB or smaller.");
+    setPreviewing(true); setErr(""); setRes(null); setPreview(null);
+    try {
+      const encoded = await toBase64(file);
+      const value = await api(`/${kind === "students" ? "students" : "attendance"}/import/preview`, { method: "POST", body: { filename: file.name, contentBase64: encoded } });
+      setPreview(value); setContentBase64(encoded);
+    } catch (e) { setErr(e.message); }
+    finally { setPreviewing(false); }
+  };
+
+  const run = async () => {
+    if (!file || !preview) return setErr("Preview the selected file before importing.");
+    if (!window.confirm(`Import ${preview.total} rows from ${file.name}? Valid rows will be saved and invalid rows will be listed in the result.`)) return;
     setBusy(true); setErr(""); setRes(null);
     try {
-      const r = await api(`/${kind === "students" ? "students" : "attendance"}/import`, { method: "POST", body: { filename: file.name, contentBase64: await toBase64(file) } });
+      const r = await api(`/${kind === "students" ? "students" : "attendance"}/import`, { method: "POST", body: { filename: file.name, contentBase64 } });
       setRes(r); notify(r.message, r.failed ? "info" : "success"); onDone?.();
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); }
@@ -549,9 +775,11 @@ export function ImportPage({ kind, onDone }) {
     <Panel title={kind === "students" ? "Import Students" : "Import Attendance"} sub="CSV, XLS or XLSX. Records are validated and saved straight into SQL Server."
       right={<button className="dash-ghost-btn" onClick={() => downloadCSV(t.file, t.head, [t.row])}><Download size={14} /> Download template</button>}>
       <div className="dash-filters">
-        <label className="dash-field"><span>File</span><input type="file" accept=".csv,.xls,.xlsx" onChange={(e) => { setFile(e.target.files[0] || null); setRes(null); setErr(""); }} /></label>
-        <button className="dash-primary-btn sm" disabled={busy} onClick={run}><Upload size={15} /> {busy ? "Importing…" : "Import"}</button>
+        <label className="dash-field"><span>File</span><input type="file" accept=".csv,.xls,.xlsx" onChange={(e) => { setFile(e.target.files[0] || null); setRes(null); setPreview(null); setContentBase64(""); setErr(""); }} /></label>
+        <button className="dash-ghost-btn" disabled={previewing || busy || !file} onClick={previewFile}><Upload size={15} /> {previewing ? "Reading file…" : "Preview file"}</button>
+        <button className="dash-primary-btn sm" disabled={busy || previewing || !preview} onClick={run}><Upload size={15} /> {busy ? "Importing…" : `Confirm import${preview ? ` (${preview.total})` : ""}`}</button>
       </div>
+      {preview && <div className="dash-panel" style={{ padding: 16 }}><strong>File preview</strong><p className="dash-muted">{file.name} · {preview.total} data row(s). Showing up to 8 rows. This preview does not write to the database.</p>{preview.total === 0 ? <div className="dash-empty">The file contains no data rows.</div> : <div className="dash-table-wrap"><table className="dash-table"><thead><tr>{preview.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{preview.rows.map((row, index) => <tr key={row.__row || index}>{preview.columns.map((column) => <td key={column}>{String(row[column] ?? "")}</td>)}</tr>)}</tbody></table></div>}</div>}
       <p className="dash-muted">Required columns: {t.head.join(", ")}{kind === "attendance" ? " (StudentID OR RollNumber; times/TakenAt optional)." : " (StudentID optional)."}</p>
       <Err msg={err} />
       {res && (
@@ -696,5 +924,12 @@ export function LectureReportsPage({ isAdmin }) {
       </div>
     </Panel>
   );
+}
+
+export function SmsLogsPage() {
+  const logs = useApi("/notifications/sms-logs");
+  return <Panel title="Absence SMS delivery log" sub="Accepted means Fast2SMS accepted the request; carrier delivery is not confirmed. Demo means provider credentials are missing; parent in-app notices remain available." right={<RefreshButton onClick={logs.reload} busy={logs.loading} />}>
+    {logs.loading ? <div className="dash-empty">Loading delivery records…</div> : logs.error ? <div className="dash-empty" role="alert">{logs.error}</div> : !logs.data?.length ? <div className="dash-empty">No absence SMS attempts have been recorded.</div> : <div className="dash-table-wrap"><table className="dash-table"><thead><tr><th>Student</th><th>Class</th><th>Date</th><th>Provider</th><th>Status</th><th>Details</th><th>Logged at</th></tr></thead><tbody>{logs.data.map((r) => <tr key={r.SmsLogID}><td className="strong">{r.StudentName} · {r.RollNumber}</td><td>{r.ClassNumber ?? "—"}-{r.SectionName || "—"}</td><td>{fmtDate(String(r.AttendanceDate).slice(0, 10))}</td><td>{r.Provider}</td><td><span className={`dash-pill ${String(r.DeliveryStatus).toLowerCase()}`}>{r.DeliveryStatus}</span></td><td>{r.ErrorMessage || "—"}</td><td>{r.CreatedAt}</td></tr>)}</tbody></table></div>}
+  </Panel>;
 }
 export { fmtDate };

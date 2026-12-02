@@ -3,6 +3,7 @@ import { getStoredUser, pick } from "./DashboardShared";
 import AdminDashboard from "./AdminDashboard";
 import TeacherDashboard from "./TeacherDashboard";
 import StudentDashboard from "./StudentDashboard";
+import ParentDashboard from "./ParentDashboard";
 
 /* Chooses the dashboard from the logged-in user's role (UI switch only - the backend enforces
    permissions on every API). Also handles an expired/invalid token (any API call returning 401). */
@@ -38,11 +39,12 @@ export default function RoleDashboard(props) {
   if (role === "admin") return <AdminDashboard {...shared} />;
   if (role === "teacher") return <TeacherDashboard {...shared} />;
   if (role === "student") return <StudentDashboard {...shared} />;
+  if (role === "parent") return <ParentDashboard {...shared} />;
 
   return (
     <div className="dash-blocked">
       <h1>We couldn't determine your role</h1>
-      <p>Your account has no valid role (Admin, Teacher or Student). Please sign in again or contact the administrator.</p>
+      <p>Your account has no valid role (Admin, Teacher, Student or Parent). Please sign in again or contact the administrator.</p>
       <button className="dash-primary-btn" onClick={signOut}>Back to login</button>
     </div>
   );

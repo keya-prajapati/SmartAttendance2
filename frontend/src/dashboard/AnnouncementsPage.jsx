@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, Panel, RefreshButton, useNotify } from "./DashboardShared";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { api, Panel, RefreshButton, useNotify, NotificationFocusContext, AnnouncementBadgeContext } from "./DashboardShared";
 
 const TYPES = ["General", "Exam", "Holiday", "Event", "Important", "Other"];
 const AUDIENCES = ["Everyone", "Teachers", "Students"];
@@ -16,14 +16,35 @@ export default function AnnouncementsPage({ isAdmin = false }) {
   const [error, setError] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(blankForm);
+  const focus = useContext(NotificationFocusContext);
+  const badge = useContext(AnnouncementBadgeContext);
+  const focused = useRef(0);
+  // opened from a notification: scroll to the announcement and highlight it briefly
+  useEffect(() => {
+    if (!focus.id || loading || focused.current === focus.n) return;
+    const el = document.getElementById(`announcement-${focus.id}`);
+    if (!el) return;
+    focused.current = focus.n;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("dash-flash");
+    setTimeout(() => el.classList.remove("dash-flash"), 2600);
+  }, [focus, items, loading]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
-    try { setItems(await api("/announcements")); }
+    try {
+      const list = await api("/announcements");
+      setItems(list);
+      // Teacher/Student opening the page: record that THIS user has seen what is displayed, then update the sidebar badge
+      if (!isAdmin && Array.isArray(list) && list.length) {
+        try { badge.setCount((await api("/announcements/mark-read", { method: "POST", body: { announcementIds: list.map((x) => x.AnnouncementID) } })).unreadCount); }
+        catch { /* the badge simply stays until the next successful check */ }
+      }
+    }
     catch (e) { setError(e.message); }
     finally { setLoading(false); }
-  }, []);
+  }, [isAdmin, badge.setCount]);
   useEffect(() => { load(); }, [load]);
 
   const reset = () => { setForm(blankForm()); setEditingId(null); setError(""); };
@@ -79,7 +100,7 @@ export default function AnnouncementsPage({ isAdmin = false }) {
       <Panel title="Announcements" sub="Current notices for your role" right={<RefreshButton onClick={load} busy={loading} />}>
         {loading ? <div className="dash-empty">Loading announcements…</div> : error ? <div className="dash-error" role="alert">{error}</div> : !items.length ? <div className="dash-empty">No announcements at this time.</div> : (
           <div className="dash-announcement-list">{items.map((item) => (
-            <article className="dash-announcement" key={item.AnnouncementID}>
+            <article className="dash-announcement" id={`announcement-${item.AnnouncementID}`} key={item.AnnouncementID}>
               <div className="dash-announcement-head"><h3>{item.Title}</h3><span className={`dash-pill ${item.Type === "Important" ? "absent" : "none"}`}>{item.Type}</span></div>
               <p className="dash-announcement-message">{item.Message}</p>
               <small>Published {item.PublishDate}{item.ExpiryDate ? ` · Expires ${item.ExpiryDate}` : ""}</small>
@@ -115,7 +136,7 @@ export default function AnnouncementsPage({ isAdmin = false }) {
           <div className="dash-table-wrap"><table className="dash-table dash-announcement-table">
             <thead><tr><th>Announcement</th><th>Type</th><th>Audience</th><th>Publish</th><th>Expiry</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>{items.map((item) => (
-              <tr key={item.AnnouncementID}>
+              <tr key={item.AnnouncementID} id={`announcement-${item.AnnouncementID}`}>
                 <td><strong>{item.Title}</strong><p className="dash-announcement-message">{item.Message}</p></td>
                 <td>{item.Type}</td><td>{item.TargetAudience}</td><td>{item.PublishDate}</td><td>{item.ExpiryDate || "—"}</td>
                 <td>{flag(item.IsArchived) ? "Archived" : flag(item.IsPublished) ? "Published" : "Unpublished"}</td>

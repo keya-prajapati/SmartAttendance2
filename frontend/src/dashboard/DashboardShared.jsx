@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { GraduationCap, LogOut, Bell, Menu, X, RefreshCw, CheckCircle2, AlertCircle, Info } from "lucide-react";
+import ThemeToggle from "../ThemeToggle";
+import { applyTheme } from "../theme";
+import { BrandingContext } from "./brandingContext";
 import "./Dashboard.css";
 
 /* =====================================================================
@@ -7,7 +10,8 @@ import "./Dashboard.css";
    StudentDashboard. This file holds NO dashboard of its own and NO data.
    ===================================================================== */
 
-export const API = "http://localhost:5000/api";
+const API_URL = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+export const API = API_URL ? `${API_URL}/api` : "";
 
 /* ---------- generic helpers ---------- */
 export const pick = (obj, keys) => {
@@ -41,12 +45,28 @@ export const greeting = () => {
   return h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening";
 };
 
+/* Dashboard pages use the existing dashboard route plus a page query so a selected role page can be refreshed directly. */
+export function useDashboardPage(defaultPage = "overview") {
+  const read = () => new URLSearchParams(window.location.search).get("page") || defaultPage;
+  const [page, setPage] = useState(read);
+  useEffect(() => {
+    const sync = () => setPage(read());
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  const navigate = useCallback((next) => {
+    setPage(next);
+    const params = new URLSearchParams(window.location.search);
+    if (next === defaultPage) params.delete("page"); else params.set("page", next);
+    const query = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+  }, [defaultPage]);
+  return [page, navigate];
+}
+
 export const setStoredUser = (u) => localStorage.setItem("user", JSON.stringify(u));
 
-export const applyTheme = (t) => {
-  try { localStorage.setItem("theme", t); } catch { /* ignore */ }
-  document.documentElement.setAttribute("data-theme", t);
-};
+export { applyTheme };
 export const currentTheme = () => document.documentElement.getAttribute("data-theme") || "light";
 
 export const getStoredUser = () => {
@@ -107,6 +127,7 @@ export class ApiError extends Error {
 }
 
 export async function api(path, { method = "GET", body, query } = {}) {
+  if (!API) throw new ApiError("A connected backend is required for this feature.", 0);
   const token = localStorage.getItem("token");
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -135,6 +156,7 @@ export async function api(path, { method = "GET", body, query } = {}) {
   if (!res.ok) {
     const e = new ApiError((data && data.message) || `Server responded with ${res.status}`, res.status);
     e.code = data && data.code;
+    if (data && Array.isArray(data.errors)) e.errors = data.errors;
     throw e;
   }
   return data;
@@ -210,6 +232,7 @@ export const summarize = (records, todayKey) => {
     dates: [...new Set(daily.map((r) => r.date))].sort().reverse(),
   };
 };
+
 
 const todayMap = (records, todayKey) => {
   const m = new Map();
@@ -384,13 +407,127 @@ export function Modal({ title, onClose, children }) {
 const NotifyContext = createContext(() => {});
 export const useNotify = () => useContext(NotifyContext);
 
+/* ---------- persistent notifications (database-backed) ---------- */
+export const NotificationFocusContext = createContext({ id: null, n: 0 });
+/* Unread-announcement badge shown beside the sidebar "Announcements" item (Teacher/Student). The Announcements
+   page calls setCount(0) right after it marks the announcements it displayed as read. */
+export const AnnouncementBadgeContext = createContext({ count: 0, setCount: () => {} });
+
+const timeAgo = (v) => {
+  const d = new Date(String(v).replace(" ", "T"));
+  if (Number.isNaN(d.getTime())) return "";
+  const m = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (m < 1) return "Just now";
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  if (m < 10080) return `${Math.floor(m / 1440)} d ago`;
+  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+};
+
+function NotificationBell({ notices, onOpenRelated, notify }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState([]);
+  const [unread, setUnread] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const ref = useRef(null);
+
+  const refreshCount = useCallback(async () => {
+    try { setUnread((await api("/notifications/unread-count")).unreadCount); } catch { /* keep last known count */ }
+  }, []);
+  const loadList = useCallback(async () => {
+    setLoading(true); setError("");
+    try { const r = await api("/notifications"); setItems(r.notifications); setUnread(r.unreadCount); }
+    catch (e) { setError(e.message || "Could not load notifications."); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    refreshCount();
+    const t = setInterval(() => { if (!document.hidden) refreshCount(); }, 30000);
+    return () => clearInterval(t);
+  }, [refreshCount]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    loadList();
+    const h = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false);
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [open, loadList]);
+
+  const markRead = async (n) => {
+    if (n.isRead) return;
+    setItems((list) => list.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));   // instant UI update
+    setUnread((u) => Math.max(0, u - 1));
+    try { setUnread((await api(`/notifications/${n.id}/read`, { method: "PATCH", body: {} })).unreadCount); }
+    catch (e) {
+      setItems((list) => list.map((x) => (x.id === n.id ? { ...x, isRead: false } : x)));
+      setUnread((u) => u + 1);
+      notify(e.message || "Could not mark notification as read.", "error");
+    }
+  };
+  const markAll = async () => {
+    const before = { items, unread };
+    setItems((list) => list.map((x) => ({ ...x, isRead: true })));
+    setUnread(0);
+    try { await api("/notifications/read-all", { method: "PATCH", body: {} }); }
+    catch (e) { setItems(before.items); setUnread(before.unread); notify(e.message || "Could not mark all as read.", "error"); }
+  };
+  const openItem = (n) => {
+    markRead(n);
+    if (n.type === "Announcement" && n.relatedId) { setOpen(false); onOpenRelated("announcements", n.relatedId); }
+    // exam timetable published/updated + 1-day-before reminders open the existing Exam Timetable page
+    else if (n.type === "ExamTimetable" || n.type === "ExamReminder") { setOpen(false); onOpenRelated("exams", n.relatedId); }
+    else if (n.type === "Quiz" && n.relatedId) { setOpen(false); onOpenRelated("quizzes", n.relatedId); }
+    else if (n.type === "Assignment" && n.relatedId) { setOpen(false); onOpenRelated("assignments", n.relatedId); }
+  };
+
+  const total = notices.length + unread;
+  return (
+    <div className="dash-bell" ref={ref}>
+      <button className="dash-icon-btn" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"} onClick={() => setOpen(!open)}>
+        <Bell size={19} />
+        {total > 0 && <i className="dash-bell-dot">{total > 99 ? "99+" : total}</i>}
+      </button>
+      {open && (
+        <div className="dash-bell-pop dash-bell-wide">
+          <div className="dash-bell-head">
+            <strong>Notifications</strong>
+            {unread > 0 && <button className="dash-bell-link" onClick={markAll}>Mark all as read</button>}
+          </div>
+          {notices.map((n) => (
+            <button key={n.id} onClick={() => { setOpen(false); n.onClick?.(); }}>{n.text}</button>
+          ))}
+          <div className="dash-bell-list">
+            {loading && !items.length ? <p className="dash-muted">Loading notifications…</p>
+              : error ? <p className="dash-muted" role="alert">{error} <button className="dash-bell-link" onClick={loadList}>Retry</button></p>
+              : !items.length ? (notices.length === 0 && <p className="dash-muted">You're all caught up.</p>)
+              : items.map((n) => (
+                <div key={n.id} className={n.isRead ? "dash-notif read" : "dash-notif unread"}>
+                  <button className="dash-notif-main" onClick={() => openItem(n)}>
+                    <span className="dash-notif-title">{!n.isRead && <i className="dash-notif-dot" />}{n.title}</span>
+                    {n.message && <span className="dash-notif-msg">{n.message}</span>}
+                    <small>{n.type} · {timeAgo(n.createdAt)}</small>
+                  </button>
+                  {!n.isRead && <button className="dash-bell-link" onClick={() => markRead(n)}>Mark as read</button>}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------- layout shell: sidebar + header (each role passes its own nav; page state lives in the dashboard) ---------- */
 export function Shell({ nav, page, onPage, user, onLogout, notices = [], children }) {
   const [open, setOpen] = useState(false);
-  const [bell, setBell] = useState(false);
+  const [focus, setFocus] = useState({ id: null, n: 0 });
+  const [annUnread, setAnnUnread] = useState(0);
+  const [branding, setBranding] = useState({ schoolName: "School Name", logoDataUrl: null, address: "", phone: "", email: "" });
   const [toasts, setToasts] = useState([]);
   const idRef = useRef(0);
-  const bellRef = useRef(null);
 
   const notify = useCallback((message, type = "success") => {
     const id = ++idRef.current;
@@ -398,15 +535,33 @@ export function Shell({ nav, page, onPage, user, onLogout, notices = [], childre
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), type === "error" ? 6000 : 3500);
   }, []);
 
-  useEffect(() => {
-    if (!bell) return undefined;
-    const h = (e) => bellRef.current && !bellRef.current.contains(e.target) && setBell(false);
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, [bell]);
-
   const userName = pick(user, ["fullName", "name", "username"]) || "User";
   const userRole = pick(user, ["role", "userRole"]);
+  const isMember = ["teacher", "student"].includes(String(userRole || "").toLowerCase());
+  const refreshBranding = useCallback(async () => {
+    try {
+      const response = await fetch(`${API}/school/branding`);
+      if (!response.ok) return;
+      const value = await response.json();
+      setBranding((old) => ({ ...old, ...value }));
+    } catch { /* Keep the default identity while the API is unavailable. */ }
+  }, []);
+  useEffect(() => { refreshBranding(); }, [refreshBranding]);
+  useEffect(() => {
+    document.title = `${branding.schoolName || "School Name"} | Attendance Portal`;
+    let icon = document.querySelector('link[rel="icon"]');
+    if (!icon) { icon = document.createElement("link"); icon.rel = "icon"; document.head.appendChild(icon); }
+    icon.href = branding.logoDataUrl || "/favicon.svg";
+  }, [branding.schoolName, branding.logoDataUrl]);
+  useEffect(() => {
+    if (!isMember) return undefined;
+    const load = async () => { try { setAnnUnread((await api("/announcements/unread-count")).unreadCount); } catch { /* keep last count */ } };
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 30000);
+    const onVisible = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVisible); };
+  }, [isMember]);
   const todayLabel = new Date().toLocaleDateString("en-IN", {
     weekday: "long", day: "numeric", month: "long", year: "numeric",
   });
@@ -426,15 +581,18 @@ export function Shell({ nav, page, onPage, user, onLogout, notices = [], childre
 
   return (
     <NotifyContext.Provider value={notify}>
+      <BrandingContext.Provider value={{ ...branding, refresh: refreshBranding }}>
+      <NotificationFocusContext.Provider value={focus}>
+      <AnnouncementBadgeContext.Provider value={{ count: annUnread, setCount: setAnnUnread }}>
       <div className="dash">
         {open && <div className="dash-overlay" onClick={() => setOpen(false)} />}
 
         <aside className={open ? "dash-side open" : "dash-side"}>
           <div className="dash-brand">
-            <div className="dash-logo"><GraduationCap size={22} /></div>
+            <div className="dash-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="" /> : <GraduationCap size={22} />}</div>
             <div>
-              <strong>SmartAttendance</strong>
-              <span>Management System</span>
+              <strong>{branding.schoolName || "School Name"}</strong>
+              <span>Attendance Portal</span>
             </div>
           </div>
 
@@ -446,6 +604,7 @@ export function Shell({ nav, page, onPage, user, onLogout, notices = [], childre
                 onClick={() => go(item)}
               >
                 <item.icon size={18} /> {item.label}
+                {isMember && item.key === "announcements" && annUnread > 0 && <span className="dash-nav-badge" aria-label={`${annUnread} unread`}>{annUnread > 99 ? "99+" : annUnread}</span>}
               </button>
             ))}
           </nav>
@@ -461,28 +620,13 @@ export function Shell({ nav, page, onPage, user, onLogout, notices = [], childre
               {open ? <X size={22} /> : <Menu size={22} />}
             </button>
             <div className="dash-top-text">
+              <span className="dash-top-school">{branding.schoolName || "School Name"}</span>
               <span>{todayLabel}</span>
               <h1>{greeting()}, {userName}</h1>
             </div>
             <div className="dash-top-right">
-              <div className="dash-bell" ref={bellRef}>
-                <button className="dash-icon-btn" aria-label="Notifications" onClick={() => setBell(!bell)}>
-                  <Bell size={19} />
-                  {notices.length > 0 && <i className="dash-bell-dot">{notices.length}</i>}
-                </button>
-                {bell && (
-                  <div className="dash-bell-pop">
-                    <strong>Notifications</strong>
-                    {notices.length === 0 ? (
-                      <p className="dash-muted">You're all caught up.</p>
-                    ) : (
-                      notices.map((n) => (
-                        <button key={n.id} onClick={() => { setBell(false); n.onClick?.(); }}>{n.text}</button>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
+              <ThemeToggle />
+              <NotificationBell notices={notices} notify={notify} onOpenRelated={(key, id) => { setFocus((f) => ({ id, n: f.n + 1 })); onPage(key); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
               <div className="dash-user">
                 <div className="dash-avatar">{initials(userName)}</div>
                 <div className="dash-user-text">
@@ -504,6 +648,9 @@ export function Shell({ nav, page, onPage, user, onLogout, notices = [], childre
           ))}
         </div>
       </div>
+      </AnnouncementBadgeContext.Provider>
+      </NotificationFocusContext.Provider>
+      </BrandingContext.Provider>
     </NotifyContext.Provider>
   );
 }

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { Download, Pencil, Trash2, UserPlus, Link2, Search, CheckCheck, RotateCcw, Save, MessageCircle, LogOut, Sun, Moon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Download, Pencil, Trash2, UserPlus, Link2, Search, CheckCheck, RotateCcw, Save, MessageCircle, LogOut } from "lucide-react";
+import ThemeToggle from "../ThemeToggle";
 import {
   api, dash, pick, pctText, fmtDate, classLabel, downloadCSV, statusToday,
-  Panel, Pill, RefreshButton, Tabs, Modal, useNotify, summarize, applyTheme, currentTheme, setStoredUser,
+  Panel, Pill, RefreshButton, Tabs, Modal, useNotify, setStoredUser,
 } from "./DashboardShared";
+import { useBranding } from "./brandingContext";
 
 /* Pages shared by Admin and Teacher. Every list comes from `data` (useDashboardData -> SQL Server). */
 
@@ -201,8 +203,8 @@ function AddStudentModal({ classes, onClose, onDone, student }) {
       return setErr("Roll number, name, class, section and parent phone are required.");
     }
     if (!/^[0-9+\-()\s]{7,20}$/.test(f.parentPhone.trim())) return setErr("Enter a valid parent phone number.");
-    if (f.createLogin && (f.username.trim().length < 3 || f.password.length < 6)) {
-      return setErr("Login username needs 3+ characters and password 6+ characters.");
+    if (f.createLogin && (f.username.trim().length < 3 || f.username.trim().length > 50 || f.password.length < 8)) {
+      return setErr("Login username needs 3–50 characters and password at least 8 characters.");
     }
     setBusy(true);
     try {
@@ -771,7 +773,6 @@ export function SettingsPage({ user, onUserChange, onLogout }) {
   const [busy, setBusy] = useState(false);
   const [pw, setPw] = useState({ currentPassword: "", newPassword: "", confirm: "" });
   const [pwBusy, setPwBusy] = useState(false);
-  const [theme, setTheme] = useState(currentTheme());
 
   const saveProfile = async (e) => {
     e.preventDefault();
@@ -792,7 +793,7 @@ export function SettingsPage({ user, onUserChange, onLogout }) {
 
   const savePassword = async (e) => {
     e.preventDefault();
-    if (pw.newPassword.length < 6) return notify("New password must be at least 6 characters.", "error");
+    if (pw.newPassword.length < 8) return notify("New password must be at least 8 characters.", "error");
     if (pw.newPassword !== pw.confirm) return notify("New password and confirmation do not match.", "error");
     setPwBusy(true);
     try {
@@ -806,10 +807,10 @@ export function SettingsPage({ user, onUserChange, onLogout }) {
     }
   };
 
-  const chooseTheme = (t) => { applyTheme(t); setTheme(t); };
-
   return (
-    <div className="dash-cols even">
+    <div className="dash-stack">
+      {String(pick(user, ["role"]) || "").toLowerCase() === "admin" && <SchoolSettingsPanel />}
+      <div className="dash-cols even">
       <Panel title="Profile" sub="Your account details">
         <form className="dash-form" onSubmit={saveProfile}>
           <label className="dash-field"><span>Full name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -821,7 +822,7 @@ export function SettingsPage({ user, onUserChange, onLogout }) {
       </Panel>
 
       <div className="dash-stack">
-        <Panel title="Change Password" sub="Use at least 6 characters">
+        <Panel title="Change Password" sub="Use at least 8 characters">
           <form className="dash-form" onSubmit={savePassword}>
             <label className="dash-field"><span>Current password</span><input type="password" value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} autoComplete="current-password" /></label>
             <label className="dash-field"><span>New password</span><input type="password" value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} autoComplete="new-password" /></label>
@@ -832,25 +833,131 @@ export function SettingsPage({ user, onUserChange, onLogout }) {
 
         <Panel title="Appearance & Session">
           <div className="dash-form">
-            <div className="dash-seg wide" role="group" aria-label="Theme">
-              <button className={theme === "light" ? "on p" : ""} onClick={() => chooseTheme("light")}><Sun size={14} /> Light</button>
-              <button className={theme === "dark" ? "on p" : ""} onClick={() => chooseTheme("dark")}><Moon size={14} /> Dark</button>
-            </div>
+            <ThemeToggle />
             <button className="dash-ghost-btn danger" onClick={onLogout}><LogOut size={14} /> Log out of this device</button>
           </div>
         </Panel>
       </div>
-    </div>
+      </div>
+      </div>
   );
 }
 
-/* Bell notifications derived from real data (Admin / Teacher) */
-export function buildStaffNotices(data, goMark, goRecords) {
-  if (data.loading) return [];
-  const sum = summarize(data.records, data.todayKey);
-  const total = data.students.length;
-  const out = [];
-  if (total > 0 && sum.marked < total) out.push({ id: "unmarked", text: `${total - sum.marked} student${total - sum.marked === 1 ? "" : "s"} not marked today`, onClick: goMark });
-  if (sum.absent > 0) out.push({ id: "absent", text: `${sum.absent} student${sum.absent === 1 ? "" : "s"} absent today`, onClick: goRecords });
-  return out;
+export function ParentAccountsPage() {
+  const notify = useNotify();
+  const [parents, setParents] = useState([]);
+  const [links, setLinks] = useState([]);
+  const [students, setStudents] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [create, setCreate] = useState({ fullName: "", username: "", password: "", phone: "", studentId: "" });
+  const [link, setLink] = useState({ parentUserId: "", studentId: "" });
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const [p, s, l] = await Promise.all([api("/parents/admin/accounts"), api("/students/all"), api("/parents/admin/links")]);
+      setParents(Array.isArray(p) ? p : []); setStudents(Array.isArray(s) ? s : []); setLinks(Array.isArray(l) ? l : []);
+    } catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) load(); });
+    return () => { active = false; };
+  }, [load]);
+  const studentLabel = (s) => `${pick(s, ["name"])} · ${pick(s, ["className", "class"])}-${pick(s, ["section"])} · Roll ${pick(s, ["rollNumber"])}`;
+  const createAccount = async (e) => {
+    e.preventDefault(); setBusy(true);
+    try {
+      await api("/parents/admin/accounts", { method: "POST", body: create });
+      setCreate({ fullName: "", username: "", password: "", phone: "", studentId: "" });
+      await load(); notify("Parent account created and linked.");
+    } catch (ex) { notify(ex.message, "error"); }
+    finally { setBusy(false); }
+  };
+  const linkChild = async (e) => {
+    e.preventDefault(); setBusy(true);
+    try {
+      await api("/parents/admin/links", { method: "POST", body: link });
+      setLink({ ...link, studentId: "" }); await load(); notify("Child linked to parent account.");
+    } catch (ex) { notify(ex.message, "error"); }
+    finally { setBusy(false); }
+  };
+  const unlinkChild = async (item) => {
+    if (!window.confirm(`Remove ${item.StudentName} from ${item.ParentName}'s linked children?`)) return;
+    setBusy(true);
+    try { await api(`/parents/admin/links/${item.ParentUserID}/${item.StudentID}`, { method: "DELETE" }); await load(); notify("Parent-child link removed."); }
+    catch (ex) { notify(ex.message, "error"); }
+    finally { setBusy(false); }
+  };
+  return <div className="dash-stack">
+    {error && <div className="dash-error" role="alert">{error}<button onClick={load}>Retry</button></div>}
+    <div className="dash-cols even">
+      <Panel title="Create parent account" sub="Accounts are provisioned by an administrator; parents cannot self-link by student ID.">
+        <form className="dash-form" onSubmit={createAccount}>
+          <label className="dash-field"><span>Parent name</span><input required minLength={2} maxLength={100} value={create.fullName} onChange={(e) => setCreate({ ...create, fullName: e.target.value })} /></label>
+          <label className="dash-field"><span>Username</span><input required minLength={3} maxLength={50} autoComplete="off" value={create.username} onChange={(e) => setCreate({ ...create, username: e.target.value })} /></label>
+          <label className="dash-field"><span>Temporary password (8+ characters)</span><input type="password" required minLength={8} autoComplete="new-password" value={create.password} onChange={(e) => setCreate({ ...create, password: e.target.value })} /></label>
+          <label className="dash-field"><span>Phone</span><input inputMode="tel" maxLength={30} value={create.phone} onChange={(e) => setCreate({ ...create, phone: e.target.value })} /></label>
+          <label className="dash-field"><span>Link child</span><select required value={create.studentId} onChange={(e) => setCreate({ ...create, studentId: e.target.value })}><option value="">Choose a student</option>{students.map((s) => <option key={pick(s, ["studentId"])} value={pick(s, ["studentId"])}>{studentLabel(s)}</option>)}</select></label>
+          <div className="dash-form-actions"><button className="dash-primary-btn" disabled={busy || !students.length}>{busy ? "Saving…" : "Create account"}</button></div>
+        </form>
+      </Panel>
+      <Panel title="Link another child" sub="An administrator selects the account and student record to authorize access.">
+        <form className="dash-form" onSubmit={linkChild}>
+          <label className="dash-field"><span>Parent account</span><select required value={link.parentUserId} onChange={(e) => setLink({ ...link, parentUserId: e.target.value })}><option value="">Choose a parent</option>{parents.map((p) => <option key={pick(p, ["userId"])} value={pick(p, ["userId"])}>{pick(p, ["fullName"])} · {pick(p, ["username"])}</option>)}</select></label>
+          <label className="dash-field"><span>Student</span><select required value={link.studentId} onChange={(e) => setLink({ ...link, studentId: e.target.value })}><option value="">Choose a student</option>{students.map((s) => <option key={pick(s, ["studentId"])} value={pick(s, ["studentId"])}>{studentLabel(s)}</option>)}</select></label>
+          <div className="dash-form-actions"><button className="dash-primary-btn" disabled={busy || !parents.length || !students.length}>{busy ? "Saving…" : "Link child"}</button></div>
+        </form>
+      </Panel>
+    </div>
+    <Panel title="Parent accounts" sub={`${parents.length} account${parents.length === 1 ? "" : "s"}`} right={<RefreshButton onClick={load} busy={busy} />}>
+      {!parents.length ? <div className="dash-empty">No parent accounts have been created.</div> : <div className="dash-table-wrap"><table className="dash-table"><thead><tr><th>Parent</th><th>Username</th><th>Phone</th><th>Linked children</th></tr></thead><tbody>{parents.map((p) => <tr key={pick(p, ["userId"])}><td className="strong">{pick(p, ["fullName"])}</td><td>{pick(p, ["username"])}</td><td>{dash(p.Phone ?? p.phone)}</td><td>{pick(p, ["linkedChildren"])}</td></tr>)}</tbody></table></div>}
+    </Panel>
+    <Panel title="Parent-child links" sub="Only these administrator-approved links grant parent access.">
+      {!links.length ? <div className="dash-empty">No parent-child links are configured.</div> : <div className="dash-table-wrap"><table className="dash-table"><thead><tr><th>Parent</th><th>Username</th><th>Student</th><th>Class</th><th>Roll</th><th /></tr></thead><tbody>{links.map((item) => <tr key={`${item.ParentUserID}-${item.StudentID}`}><td>{item.ParentName}</td><td>{item.Username}</td><td className="strong">{item.StudentName}</td><td>{item.ClassNumber ?? "—"}-{item.SectionName || "—"}</td><td>{item.RollNumber}</td><td><button className="dash-ghost-btn sm danger" disabled={busy} onClick={() => unlinkChild(item)}>Remove link</button></td></tr>)}</tbody></table></div>}
+    </Panel>
+  </div>;
+}
+
+function SchoolSettingsPanel() {
+  const brand = useBranding();
+  const notify = useNotify();
+  const [form, setForm] = useState({ schoolName: "School Name", address: "", phone: "", email: "", logoDataUrl: null });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api("/school/branding").then((value) => { if (active) setForm({ schoolName: value.schoolName || "School Name", address: value.address || "", phone: value.phone || "", email: value.email || "", logoDataUrl: value.logoDataUrl || null }); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const readLogo = (file) => new Promise((resolve, reject) => {
+    if (!file) return resolve(null);
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return reject(new Error("Choose a PNG, JPEG or WebP logo."));
+    if (file.size > 1024 * 1024) return reject(new Error("Logo must be smaller than 1 MB."));
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not read this image."));
+    reader.readAsDataURL(file);
+  });
+  const save = async (event) => {
+    event.preventDefault(); setBusy(true);
+    try {
+      const logoDataUrl = form.logoDataUrl instanceof File ? await readLogo(form.logoDataUrl) : form.logoDataUrl;
+      const saved = await api("/admin/school/branding", { method: "PUT", body: { ...form, logoDataUrl } });
+      setForm({ schoolName: saved.schoolName || form.schoolName, address: saved.address || "", phone: saved.phone || "", email: saved.email || "", logoDataUrl: saved.logoDataUrl || null });
+      await brand.refresh();
+      notify("School identity saved.");
+    } catch (error) { notify(error.message, "error"); }
+    finally { setBusy(false); }
+  };
+  return <Panel title="School identity" sub="This identity appears across the portal and printable reports.">
+    <form className="dash-form" onSubmit={save}>
+      <label className="dash-field"><span>School name</span><input required minLength={2} maxLength={160} value={form.schoolName} onChange={(e) => setForm({ ...form, schoolName: e.target.value })} /></label>
+      <label className="dash-field"><span>Address</span><input maxLength={500} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} /></label>
+      <label className="dash-field"><span>Phone</span><input maxLength={40} inputMode="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></label>
+      <label className="dash-field"><span>Email</span><input type="email" maxLength={254} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+      <label className="dash-field"><span>Logo (PNG, JPEG or WebP; max 1 MB)</span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setForm({ ...form, logoDataUrl: e.target.files?.[0] || null })} /></label>
+      {form.logoDataUrl && typeof form.logoDataUrl === "string" && <div className="school-logo-preview"><img src={form.logoDataUrl} alt="Current school logo preview" /><button type="button" className="dash-ghost-btn sm" onClick={() => setForm({ ...form, logoDataUrl: null })}>Remove logo</button></div>}
+      <div className="dash-form-actions"><button className="dash-primary-btn" disabled={busy}>{busy ? "Saving…" : "Save school identity"}</button></div>
+    </form>
+  </Panel>;
 }

@@ -1,26 +1,42 @@
 import { useMemo, useState } from "react";
 import {
-  LayoutDashboard, Users, ClipboardCheck, FileBarChart, Settings,
-  UserPlus, FileText, Upload, BookOpen, UserCog, CalendarDays, Megaphone,
+  LayoutDashboard, Users, ClipboardCheck, FileBarChart, Settings, Bell,
+  UserPlus, FileText, Upload, BookOpen, UserCog, CalendarDays, Megaphone, ClipboardList, FileCheck, Trophy, HeartHandshake,
 } from "lucide-react";
 import {
   useDashboardData, summarize, classGroups, recentRecords, fmtDate, pctText, dash,
-  Shell, StatCards, Panel, RecentTable, QuickActions, ErrorBanner, RefreshButton,
+  Shell, StatCards, Panel, RecentTable, QuickActions, ErrorBanner, RefreshButton, useDashboardPage,
 } from "./DashboardShared";
-import { StudentsPage, SettingsPage, buildStaffNotices } from "./DashboardPages";
-import { SetupPage, AssignmentsPage, TimetableManagementPage, ImportPage, LectureReportsPage } from "./SchoolPages";
+import { buildStaffNotices } from "./attendanceNotices";
+import { StudentsPage, SettingsPage, ParentAccountsPage } from "./DashboardPages";
+import { SetupPage, AssignmentsPage, TimetableManagementPage, ImportPage, LectureReportsPage, SmsLogsPage } from "./SchoolPages";
 import AnnouncementsPage from "./AnnouncementsPage";
+import { AdminExamsPage } from "./ExamPages";
+import { AdminMarksPage } from "./MarksPages";
+import { AdminResultsPage } from "./ResultPages";
+import { AdminQuizOverview } from "./QuizPages";
+import { AdminAssignmentOverview } from "./AssignmentPages";
+import { RecoveryPlansPage, RecoverySettingsPage } from "./AttendanceRecoveryPages";
 
 const NAV = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
   { key: "students", label: "Students", icon: Users },
+  { key: "parents", label: "Parent Accounts", icon: Users },
   { key: "import-students", label: "Import Students", icon: Upload },
   { key: "setup", label: "Classes & Subjects", icon: BookOpen },
   { key: "assignments", label: "Teacher Assignments", icon: UserCog },
   { key: "timetable", label: "Timetable Management", icon: CalendarDays },
+  { key: "exams", label: "Exams", icon: ClipboardList },
+  { key: "quizzes", label: "Quiz Overview", icon: ClipboardList },
+  { key: "assignment-overview", label: "Assignment Overview", icon: BookOpen },
+  { key: "marks", label: "Marks Review", icon: FileCheck },
+  { key: "results", label: "Results & Ranks", icon: Trophy },
   { key: "announcements", label: "Announcements", icon: Megaphone },
   { key: "reports", label: "Attendance Reports", icon: FileBarChart },
   { key: "import-attendance", label: "Import Attendance", icon: ClipboardCheck },
+  { key: "sms-logs", label: "SMS & Absence Logs", icon: Bell },
+  { key: "recovery-plans", label: "Recovery Plans", icon: HeartHandshake },
+  { key: "attendance-rules", label: "Attendance Warning Rules", icon: Settings },
   { key: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -35,7 +51,7 @@ export default function AdminDashboard({ user, onUserChange, onNavigate, onActio
   const data = useDashboardData();
   const { students, records, errors, loading, refreshing, syncedAt, reload, todayKey } = data;
 
-  const [page, setPage] = useState("overview");
+  const [page, setPage] = useDashboardPage();
     const [addOpen, setAddOpen] = useState(false);
 
   const openPage = (p) => { setPage(p); onNavigate?.(p); };
@@ -150,13 +166,22 @@ export default function AdminDashboard({ user, onUserChange, onNavigate, onActio
       )}
 
       {page === "students" && <StudentsPage data={data} isAdmin addOpen={addOpen} setAddOpen={setAddOpen} />}
+      {page === "parents" && <ParentAccountsPage />}
       {page === "import-students" && <ImportPage kind="students" onDone={reload} />}
       {page === "setup" && <SetupPage />}
       {page === "assignments" && <AssignmentsPage />}
       {page === "timetable" && <TimetableManagementPage />}
+      {page === "exams" && <AdminExamsPage />}
+      {page === "quizzes" && <AdminQuizOverview />}
+      {page === "assignment-overview" && <AdminAssignmentOverview />}
+      {page === "marks" && <AdminMarksPage />}
+      {page === "results" && <AdminResultsPage />}
       {page === "announcements" && <AnnouncementsPage isAdmin />}
       {page === "reports" && <LectureReportsPage isAdmin />}
       {page === "import-attendance" && <ImportPage kind="attendance" onDone={reload} />}
+      {page === "sms-logs" && <SmsLogsPage />}
+      {page === "recovery-plans" && <RecoveryPlansPage isAdmin />}
+      {page === "attendance-rules" && <RecoverySettingsPage />}
       {page === "settings" && <SettingsPage user={user} onUserChange={onUserChange} onLogout={onLogout} />}
     </Shell>
   );

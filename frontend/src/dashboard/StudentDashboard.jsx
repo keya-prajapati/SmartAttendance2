@@ -1,18 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { LayoutDashboard, ClipboardCheck, UserCircle, Settings, Download, RotateCcw, CalendarDays, Megaphone } from "lucide-react";
+import { LayoutDashboard, ClipboardCheck, UserCircle, Settings, Download, RotateCcw, CalendarDays, Megaphone, ClipboardList, Award, Trophy, FileText, BookOpen, HeartHandshake } from "lucide-react";
 import {
   api, toList, normStudent, normRecord, initials, classLabel, fmtDate, pctText, dash, downloadCSV,
-  Shell, StatCards, Panel, Pill, RefreshButton, useNotify,
+  Shell, StatCards, Panel, Pill, RefreshButton, useNotify, useDashboardPage,
 } from "./DashboardShared";
 import { SettingsPage } from "./DashboardPages";
 import AnnouncementsPage from "./AnnouncementsPage";
-import { lectureTime } from "./SchoolPages";
+import { StudentExamsPage } from "./ExamPages";
+import { StudentQuizzesPage } from "./QuizPages";
+import { StudentAssignmentsPage } from "./AssignmentPages";
+import { StudentMarksPage } from "./MarksPages";
+import { StudentReportCardPage, StudentResultsPage } from "./ResultPages";
+import { lectureTime, TimetableImageViewer } from "./SchoolPages";
+import { AttendanceSupportPage } from "./AttendanceRecoveryPages";
 const taken = (v) => (v ? lectureTime(String(v).slice(11, 16), String(v).slice(11, 16)).split(" - ")[0] : "—");
 
 const NAV = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
   { key: "attendance", label: "My Attendance", icon: ClipboardCheck },
+  { key: "attendance-support", label: "Attendance Support", icon: HeartHandshake },
   { key: "timetable", label: "My Timetable", icon: CalendarDays },
+  { key: "exams", label: "Exam Timetable", icon: ClipboardList },
+  { key: "quizzes", label: "Quizzes", icon: ClipboardList },
+  { key: "assignments", label: "Assignments", icon: BookOpen },
+  { key: "marks", label: "My Marks", icon: Award },
+  { key: "results", label: "My Results", icon: Trophy },
+  { key: "report-card", label: "Report Card", icon: FileText },
   { key: "announcements", label: "Announcements", icon: Megaphone },
   { key: "profile", label: "Profile", icon: UserCircle },
   { key: "settings", label: "Settings", icon: Settings },
@@ -27,12 +40,11 @@ const WEEK_DAYS = [
 function useStudentData() {
   const [state, setState] = useState({ me: null, records: [], timetable: [], loading: true, refreshing: false, notLinked: false, error: null, attendanceError: null, timetableError: null, syncedAt: null });
 
-  const load = useCallback(async () => {
-    setState((s) => ({ ...s, refreshing: true }));
+  const fetchData = useCallback(async () => {
     const [m, a, t] = await Promise.allSettled([api("/students/me"), api("/attendance/my"), api("/students/me/timetable")]);
     const notLinked = [m, a, t].some((r) => r.status === "rejected" && r.reason.code === "NOT_LINKED");
     const failed = [m, a, t].find((r) => r.status === "rejected" && r.reason.code !== "NOT_LINKED");
-    setState({
+    return {
       me: m.status === "fulfilled" ? normStudent(m.value) : null,
       records: a.status === "fulfilled" ? toList(a.value).map(normRecord).filter((r) => r.date && r.status) : [],
       timetable: t.status === "fulfilled" ? toList(t.value) : [],
@@ -43,10 +55,14 @@ function useStudentData() {
       loading: false,
       refreshing: false,
       syncedAt: new Date(),
-    });
+    };
   }, []);
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, refreshing: true }));
+    setState(await fetchData());
+  }, [fetchData]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { let active = true; fetchData().then((result) => { if (active) setState(result); }); return () => { active = false; }; }, [fetchData]);
   return { ...state, reload: load };
 }
 
@@ -54,7 +70,7 @@ const monthLabel = (k) => new Date(`${k}-01T00:00:00`).toLocaleDateString("en-IN
 
 export default function StudentDashboard({ user, onUserChange, onNavigate, onLogout }) {
   const { me, records, timetable, loading, refreshing, notLinked, error, attendanceError, timetableError, reload } = useStudentData();
-  const [page, setPage] = useState("overview");
+  const [page, setPage] = useDashboardPage();
 
   const stats = useMemo(() => {
     const present = records.filter((r) => r.status === "present").length;
@@ -86,7 +102,7 @@ export default function StudentDashboard({ user, onUserChange, onNavigate, onLog
   const notices = useMemo(() => {
     if (loading || stats.pct === null) return [];
     return stats.pct < 75 ? [{ id: "low", text: `Your attendance is ${stats.pct.toFixed(1)}% (below 75%)`, onClick: () => setPage("attendance") }] : [];
-  }, [loading, stats.pct]);
+  }, [loading, stats.pct, setPage]);
 
   const cards = [
     { label: "Overall Attendance", value: ready ? pctText(stats.pct) : "…", note: "Across all recorded days", tone: "gold" },
@@ -212,8 +228,16 @@ export default function StudentDashboard({ user, onUserChange, onNavigate, onLog
           <Panel title="My Attendance"><div className="dash-empty">{notLinked ? notLinkedMsg : "Your attendance could not be loaded."}</div></Panel>
         )
       )}
+      {page === "attendance-support" && <AttendanceSupportPage />}
       {page === "timetable" && me && <Panel title="My Timetable" sub={classLabel(me.cls, me.section)} right={<RefreshButton onClick={reload} busy={refreshing} />}><TimetableContent rows={timetable} loading={loading} error={timetableError} weekly /></Panel>}
+      {page === "timetable" && me && <TimetableImageViewer role="Student" />}
       {page === "timetable" && !me && <Panel title="My Timetable"><div className="dash-empty">{loading ? "Loading your timetable…" : notLinked ? notLinkedMsg : "Your timetable could not be loaded."}</div></Panel>}
+      {page === "exams" && <StudentExamsPage />}
+      {page === "quizzes" && <StudentQuizzesPage />}
+      {page === "assignments" && <StudentAssignmentsPage />}
+      {page === "marks" && <StudentMarksPage />}
+      {page === "results" && <StudentResultsPage />}
+      {page === "report-card" && <StudentReportCardPage />}
       {page === "announcements" && <AnnouncementsPage />}
       {page === "profile" && profilePanel}
       {page === "settings" && <SettingsPage user={user} onUserChange={onUserChange} onLogout={onLogout} />}

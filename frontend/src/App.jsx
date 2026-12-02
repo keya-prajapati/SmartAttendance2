@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   GraduationCap,
@@ -10,8 +10,6 @@ import {
   ArrowRight,
   Menu,
   X,
-  Sun,
-  Moon,
   LogIn,
   UserPlus,
   Lock,
@@ -23,154 +21,20 @@ import {
 
 /* DASHBOARD: role ke hisab se Admin / Teacher / Student dashboard kholta hai */
 import RoleDashboard from "./dashboard/RoleDashboardPage";
+import ThemeToggle from "./ThemeToggle";
+import { useTheme } from "./theme";
 
 import "./App.css";
 
-const API_URL = "http://localhost:5000";
-
-/* =========================================================
-   DEMO LANDING PAGE DATA
-   (sirf landing page ke preview card ke liye.
-    Real dashboards isse use nahi karte, wo backend se data lete hain.)
-========================================================= */
-
-const INITIAL_STUDENTS = [
-  {
-    id: 1,
-    name: "Rahul Sharma",
-    cls: "Class 10 - A",
-    present: true,
-  },
-  {
-    id: 2,
-    name: "Priya Patel",
-    cls: "Class 10 - A",
-    present: false,
-  },
-  {
-    id: 3,
-    name: "Aarav Shah",
-    cls: "Class 10 - A",
-    present: true,
-  },
-  {
-    id: 4,
-    name: "Diya Mehta",
-    cls: "Class 10 - B",
-    present: true,
-  },
-  {
-    id: 5,
-    name: "Kabir Joshi",
-    cls: "Class 10 - B",
-    present: true,
-  },
-  {
-    id: 6,
-    name: "Ananya Desai",
-    cls: "Class 9 - A",
-    present: true,
-  },
-  {
-    id: 7,
-    name: "Vihaan Trivedi",
-    cls: "Class 9 - A",
-    present: false,
-  },
-  {
-    id: 8,
-    name: "Isha Parmar",
-    cls: "Class 9 - B",
-    present: true,
-  },
-  {
-    id: 9,
-    name: "Yash Solanki",
-    cls: "Class 9 - B",
-    present: true,
-  },
-  {
-    id: 10,
-    name: "Riya Chauhan",
-    cls: "Class 8 - A",
-    present: true,
-  },
-];
-
-/* =========================================================
-   DATE
-========================================================= */
+const API_URL = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+const PORTFOLIO_MODE = !API_URL;
+const DEFAULT_SCHOOL_NAME = "School Attendance System";
+const normalizeSchoolName = (value) => {
+  const name = String(value || "").trim();
+  return !name || name.toLowerCase() === "school name" ? DEFAULT_SCHOOL_NAME : name;
+};
 
 const today = new Date();
-
-const TODAY_KEY = today.toLocaleDateString("en-CA");
-
-const DATE_LABEL = today.toLocaleDateString("en-IN", {
-  weekday: "long",
-  day: "numeric",
-  month: "long",
-});
-
-/* =========================================================
-   HELPERS
-========================================================= */
-
-function getGreeting() {
-  const hour = new Date().getHours();
-
-  if (hour < 12) {
-    return "Good Morning";
-  }
-
-  if (hour < 17) {
-    return "Good Afternoon";
-  }
-
-  return "Good Evening";
-}
-
-function getInitials(name) {
-  if (!name) return "U";
-
-  return name
-    .split(" ")
-    .map((word) => word[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
-}
-
-function getInitialTheme() {
-  try {
-    const saved = localStorage.getItem("theme");
-
-    if (saved === "light" || saved === "dark") {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
-}
-
-function loadStudents() {
-  try {
-    const saved = JSON.parse(
-      localStorage.getItem(`attendance-${TODAY_KEY}`)
-    );
-
-    if (Array.isArray(saved)) {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-
-  return INITIAL_STUDENTS;
-}
 
 /* DASHBOARD: page refresh ke baad bhi user logged-in rahe */
 function getSavedUser() {
@@ -195,12 +59,24 @@ function App() {
   /* ---------- Landing page ---------- */
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [school, setSchool] = useState({ schoolName: DEFAULT_SCHOOL_NAME, logoDataUrl: null, address: "", phone: "", email: "" });
 
-  const [theme, setTheme] = useState(getInitialTheme);
+  useTheme();
 
-  const [students, setStudents] = useState(loadStudents);
+  useEffect(() => {
+    if (PORTFOLIO_MODE) return undefined;
+    let active = true;
+    fetch(`${API_URL}/api/school/branding`).then((r) => r.ok ? r.json() : null).then((value) => {
+      if (active && value) setSchool((s) => ({ ...s, ...value, schoolName: normalizeSchoolName(value.schoolName || s.schoolName) }));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    document.title = `${school.schoolName || DEFAULT_SCHOOL_NAME} | Attendance Portal`;
+    const icon = document.querySelector('link[rel="icon"]');
+    if (icon) icon.href = school.logoDataUrl || "/favicon.svg";
+  }, [school.schoolName, school.logoDataUrl]);
 
-  const [showAll, setShowAll] = useState(false);
 
   /* ---------- DASHBOARD: logged-in user ---------- */
 
@@ -217,6 +93,8 @@ function App() {
   const [authSuccess, setAuthSuccess] = useState("");
 
   const [showPassword, setShowPassword] = useState(false);
+  const authBoxRef = useRef(null);
+  const authTriggerRef = useRef(null);
 
   /* ---------- Login ---------- */
 
@@ -237,104 +115,16 @@ function App() {
   });
 
   /* =========================================================
-     THEME
-  ========================================================= */
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia(
-      "(prefers-color-scheme: dark)"
-    );
-
-    const handleChange = (event) => {
-      if (!localStorage.getItem("theme")) {
-        setTheme(event.matches ? "dark" : "light");
-      }
-    };
-
-    mediaQuery.addEventListener("change", handleChange);
-
-    return () => {
-      mediaQuery.removeEventListener("change", handleChange);
-    };
-  }, []);
-
-  /* =========================================================
-     LOCAL DEMO ATTENDANCE
-  ========================================================= */
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        `attendance-${TODAY_KEY}`,
-        JSON.stringify(students)
-      );
-    } catch {
-      // ignore
-    }
-  }, [students]);
-
-  /* =========================================================
-     THEME TOGGLE
-  ========================================================= */
-
-  const toggleTheme = () => {
-    const nextTheme = theme === "dark" ? "light" : "dark";
-
-    setTheme(nextTheme);
-
-    try {
-      localStorage.setItem("theme", nextTheme);
-    } catch {
-      // ignore
-    }
-  };
-
-  /* =========================================================
-     DEMO ATTENDANCE TOGGLE
-  ========================================================= */
-
-  const toggleAttendance = (id) => {
-    setStudents((list) =>
-      list.map((student) =>
-        student.id === id
-          ? {
-              ...student,
-              present: !student.present,
-            }
-          : student
-      )
-    );
-  };
-
-  /* =========================================================
      ATTENDANCE STATS
   ========================================================= */
 
-  const total = students.length;
-
-  const presentCount = students.filter(
-    (student) => student.present
-  ).length;
-
-  const absentCount = total - presentCount;
-
-  const percent = total
-    ? ((presentCount / total) * 100).toFixed(1)
-    : "0.0";
-
-  const visibleStudents = showAll
-    ? students
-    : students.slice(0, 4);
 
   /* =========================================================
      OPEN AUTH
   ========================================================= */
 
   const openLogin = () => {
+    authTriggerRef.current = document.activeElement;
     setAuthPage("login");
 
     setAuthError("");
@@ -347,6 +137,7 @@ function App() {
   };
 
   const openRegister = () => {
+    authTriggerRef.current = document.activeElement;
     setAuthPage("register");
 
     setAuthError("");
@@ -358,7 +149,7 @@ function App() {
     setMenuOpen(false);
   };
 
-  const closeAuth = () => {
+  const closeAuth = useCallback(() => {
     setAuthPage(null);
 
     setAuthError("");
@@ -366,7 +157,34 @@ function App() {
     setAuthSuccess("");
 
     setShowPassword(false);
-  };
+    requestAnimationFrame(() => authTriggerRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!authPage) return undefined;
+    const box = authBoxRef.current;
+    box?.querySelector("input, select, button")?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        closeAuth();
+        return;
+      }
+      if (event.key !== "Tab" || !box) return;
+      const focusable = [...box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [authPage, closeAuth]);
 
   /* =========================================================
      LOGIN API
@@ -385,12 +203,6 @@ try {
     role: loginData.role.trim(),
   };
 
-  console.log("LOGIN DATA:", {
-    username: loginPayload.username,
-    passwordLength: loginPayload.password.length,
-    role: loginPayload.role,
-  });
-
   const response = await fetch(
     `${API_URL}/api/auth/login`,
     {
@@ -401,22 +213,20 @@ try {
       body: JSON.stringify(loginPayload),
     }
   );
-
   const data = await response.json();
-
-  console.log("LOGIN RESPONSE:", data);
 
   if (!response.ok) {
     throw new Error(
-      data.message || "Login failed."
+      data?.message || "Login failed."
     );
   }
 
-  if (
-    data.user?.role &&
-    String(data.user.role).toLowerCase() !==
-      loginPayload.role.toLowerCase()
-  ) {
+  const returnedRole = String(data?.user?.role || "").trim();
+  if (typeof data?.token !== "string" || !data.token || data?.user?.userId == null || !returnedRole) {
+    throw new Error("The server returned an incomplete login response. Please try again.");
+  }
+
+  if (returnedRole.toLowerCase() !== loginPayload.role.toLowerCase()) {
     throw new Error(
       `This account is not registered as ${loginPayload.role}.`
     );
@@ -428,8 +238,6 @@ try {
     "user",
     JSON.stringify(data.user)
   );
-
-  console.log("Login successful:", data.user);
 
   setLoginData({
     username: "",
@@ -550,7 +358,7 @@ try {
      aur main return se PEHLE hona chahiye.
   ========================================================= */
 
-  if (user) {
+  if (user && !PORTFOLIO_MODE) {
     return (
       <RoleDashboard
         onLogout={handleLogout}
@@ -572,7 +380,7 @@ try {
       {authPage && (
         <div className="auth-overlay">
 
-          <div className="auth-box">
+          <div className="auth-box" ref={authBoxRef} role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
 
             {/* Close */}
 
@@ -580,6 +388,7 @@ try {
               className="auth-close"
               onClick={closeAuth}
               type="button"
+              aria-label="Close authentication dialog"
             >
               <X size={20} />
             </button>
@@ -587,32 +396,39 @@ try {
             {/* Logo */}
 
             <div className="auth-logo">
-              <div className="brand-icon">
-                <GraduationCap
-                  size={26}
-                />
-              </div>
+              <div className="brand-icon">{school.logoDataUrl ? <img src={school.logoDataUrl} alt={`${school.schoolName} logo`} /> : <GraduationCap size={26} />}</div>
+              <strong>{school.schoolName}</strong>
             </div>
 
             {/* =================================================
                 LOGIN
             ================================================= */}
 
-            {authPage === "login" ? (
+            {PORTFOLIO_MODE ? (
+              <>
+                <div className="auth-heading">
+                  <span className="auth-small-title">Portfolio preview</span>
+                  <h2 id="auth-dialog-title">Backend not connected</h2>
+                  <p>Login, registration, dashboards, and live school data require a connected backend. This public portfolio preview does not connect to a school system.</p>
+                </div>
+                <button className="auth-submit" type="button" onClick={closeAuth}>
+                  Return to preview
+                </button>
+              </>
+            ) : authPage === "login" ? (
               <>
                 <div className="auth-heading">
 
                   <span className="auth-small-title">
-                    SMARTATTENDANCE
+                    {school.schoolName}
                   </span>
 
-                  <h2>
+                  <h2 id="auth-dialog-title">
                     Welcome back
                   </h2>
 
                   <p>
-                    Sign in to continue to
-                    your account
+                    Sign in with the account provided for your role.
                   </p>
 
                 </div>
@@ -626,7 +442,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="login-username">
                       Username
                     </label>
 
@@ -637,6 +453,7 @@ try {
                       />
 
                       <input
+                        id="login-username"
                         type="text"
                         placeholder="Enter username"
                         value={
@@ -650,6 +467,7 @@ try {
                           })
                         }
                         required
+                        autoComplete="username"
                       />
 
                     </div>
@@ -660,7 +478,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="login-password">
                       Password
                     </label>
 
@@ -671,6 +489,7 @@ try {
                       />
 
                       <input
+                        id="login-password"
                         type={
                           showPassword
                             ? "text"
@@ -688,6 +507,7 @@ try {
                           })
                         }
                         required
+                        autoComplete="current-password"
                       />
 
                       <button
@@ -698,6 +518,8 @@ try {
                             !showPassword
                           )
                         }
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showPassword}
                       >
                         {showPassword ? (
                           <EyeOff
@@ -718,11 +540,12 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="login-role">
                       Login as
                     </label>
 
                     <select
+                      id="login-role"
                       value={
                         loginData.role
                       }
@@ -734,9 +557,7 @@ try {
                       }
                     >
 
-                      <option value="Admin">
-                        Admin
-                      </option>
+                      <option value="Admin">Admin</option>
 
                       <option value="Teacher">
                         Teacher
@@ -746,14 +567,19 @@ try {
                         Student
                       </option>
 
+                      <option value="Parent">
+                        Parent
+                      </option>
+
                     </select>
 
                   </div>
+                  <p className="role-help">Choose the role assigned to your account: Admin, Teacher, Student, or Parent. Your school administrator provides account credentials.</p>
 
                   {/* Error */}
 
                   {authError && (
-                    <div className="auth-error">
+                    <div className="auth-error" role="alert">
                       {authError}
                     </div>
                   )}
@@ -761,7 +587,7 @@ try {
                   {/* Success */}
 
                   {authSuccess && (
-                    <div className="auth-success">
+                    <div className="auth-success" role="status">
                       {authSuccess}
                     </div>
                   )}
@@ -816,10 +642,10 @@ try {
                 <div className="auth-heading">
 
                   <span className="auth-small-title">
-                    SMARTATTENDANCE
+                    {school.schoolName}
                   </span>
 
-                  <h2>
+                  <h2 id="auth-dialog-title">
                     Create account
                   </h2>
 
@@ -839,7 +665,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="register-full-name">
                       Full Name
                     </label>
 
@@ -850,6 +676,7 @@ try {
                       />
 
                       <input
+                        id="register-full-name"
                         type="text"
                         placeholder="Enter full name"
                         value={
@@ -863,6 +690,7 @@ try {
                           })
                         }
                         required
+                        autoComplete="name"
                       />
 
                     </div>
@@ -873,7 +701,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="register-username">
                       Username
                     </label>
 
@@ -884,6 +712,7 @@ try {
                       />
 
                       <input
+                        id="register-username"
                         type="text"
                         placeholder="Choose username"
                         value={
@@ -897,6 +726,7 @@ try {
                           })
                         }
                         required
+                        autoComplete="username"
                       />
 
                     </div>
@@ -907,7 +737,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="register-phone">
                       Phone
                     </label>
 
@@ -918,6 +748,7 @@ try {
                       />
 
                       <input
+                        id="register-phone"
                         type="tel"
                         placeholder="Enter phone number"
                         value={
@@ -930,6 +761,7 @@ try {
                               event.target.value,
                           })
                         }
+                        autoComplete="tel"
                       />
 
                     </div>
@@ -940,7 +772,7 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="register-password">
                       Password
                     </label>
 
@@ -951,6 +783,7 @@ try {
                       />
 
                       <input
+                        id="register-password"
                         type={
                           showPassword
                             ? "text"
@@ -967,7 +800,9 @@ try {
                               event.target.value,
                           })
                         }
+                        minLength={8}
                         required
+                        autoComplete="new-password"
                       />
 
                       <button
@@ -978,6 +813,8 @@ try {
                             !showPassword
                           )
                         }
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showPassword}
                       >
                         {showPassword ? (
                           <EyeOff
@@ -998,11 +835,12 @@ try {
 
                   <div className="form-group">
 
-                    <label>
+                    <label htmlFor="register-role">
                       Register as
                     </label>
 
                     <select
+                      id="register-role"
                       value={
                         registerData.role
                       }
@@ -1013,10 +851,6 @@ try {
                         })
                       }
                     >
-
-                      <option value="Admin">
-                        Admin
-                      </option>
 
                       <option value="Teacher">
                         Teacher
@@ -1033,7 +867,7 @@ try {
                   {/* Error */}
 
                   {authError && (
-                    <div className="auth-error">
+                    <div className="auth-error" role="alert">
                       {authError}
                     </div>
                   )}
@@ -1041,7 +875,7 @@ try {
                   {/* Success */}
 
                   {authSuccess && (
-                    <div className="auth-success">
+                    <div className="auth-success" role="status">
                       {authSuccess}
                     </div>
                   )}
@@ -1105,20 +939,16 @@ try {
 
           <div className="brand">
 
-            <div className="brand-icon">
-              <GraduationCap
-                size={25}
-              />
-            </div>
+            <div className="brand-icon">{school.logoDataUrl ? <img src={school.logoDataUrl} alt="" /> : <GraduationCap size={25} />}</div>
 
             <div>
 
               <h2>
-                SmartAttendance
+                {school.schoolName}
               </h2>
 
               <span>
-                Attendance Management System
+                Attendance Portal
               </span>
 
             </div>
@@ -1128,7 +958,8 @@ try {
           {/* NAVIGATION */}
 
           <nav
-            className={
+          id="landing-navigation"
+          className={
               menuOpen
                 ? "nav-links mobile-open"
                 : "nav-links"
@@ -1161,12 +992,13 @@ try {
             >
               About
             </a>
+            <a href="#support" onClick={() => setMenuOpen(false)}>Help</a>
 
             <button
               className="login-nav-btn"
               onClick={openLogin}
             >
-              Login
+              Sign In
               <ArrowRight
                 size={16}
               />
@@ -1178,26 +1010,16 @@ try {
 
           <div className="nav-actions">
 
-            <button
-              className="theme-btn"
-              onClick={toggleTheme}
-              aria-label="Toggle theme"
-            >
-
-              {theme === "dark" ? (
-                <Sun size={19} />
-              ) : (
-                <Moon size={19} />
-              )}
-
-            </button>
+            <ThemeToggle />
 
             <button
               className="menu-btn"
               onClick={() =>
                 setMenuOpen(!menuOpen)
               }
-              aria-label="Toggle menu"
+              aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
+              aria-expanded={menuOpen}
+              aria-controls="landing-navigation"
             >
 
               {menuOpen ? (
@@ -1232,30 +1054,19 @@ try {
 
                 <span></span>
 
-                Smart & Reliable
-                Attendance System
+                Attendance for your whole school
 
               </div>
 
               <h1>
 
-                Attendance made
-
-                <span>
-                  {" "}
-                  simple and smarter.
-                </span>
+                One place for school attendance.
 
               </h1>
 
               <p>
 
-                A centralized attendance
-                management system designed
-                for administrators, teachers
-                and students. Manage attendance,
-                monitor records and stay
-                connected — all from one place.
+                Admins and teachers manage attendance while students and parents follow records and stay connected through one secure school platform.
 
               </p>
 
@@ -1266,7 +1077,7 @@ try {
                   onClick={openLogin}
                 >
 
-                  Get Started
+                  Sign In
 
                   <ArrowRight
                     size={18}
@@ -1294,207 +1105,24 @@ try {
 
               </div>
 
+              {PORTFOLIO_MODE && (
+                <p className="portfolio-notice" role="status">
+                  Portfolio preview — not a live school installation. Login, registration, dashboards, and data-backed features require a connected backend.
+                </p>
+              )}
+
             </div>
 
-            {/* =================================================
-                DASHBOARD PREVIEW
-            ================================================= */}
-
             <div className="dashboard-preview">
-
-              <div className="preview-header">
-
-                <div>
-
-                  <span>
-                    {DATE_LABEL}
-                  </span>
-
-                  <h3>
-                    {getGreeting()},
-                    {" "}
-                    Admin
-                  </h3>
-
-                </div>
-
-                <div className="profile-circle">
-                  A
-                </div>
-
-              </div>
-
-              {/* CARDS */}
-
-              <div className="preview-cards">
-
-                <div className="preview-card">
-
-                  <Users
-                    size={20}
-                  />
-
-                  <div>
-
-                    <small>
-                      Total Students
-                    </small>
-
-                    <strong>
-                      {total}
-                    </strong>
-
-                  </div>
-
-                </div>
-
-                <div className="preview-card">
-
-                  <ClipboardCheck
-                    size={20}
-                  />
-
-                  <div>
-
-                    <small>
-                      Present Today
-                    </small>
-
-                    <strong>
-                      {presentCount}
-                    </strong>
-
-                  </div>
-
-                </div>
-
-              </div>
-
-              {/* ATTENDANCE */}
-
-              <div className="attendance-preview">
-
-                <div className="attendance-title">
-
-                  <div>
-
-                    <span>
-                      Today's Attendance
-                    </span>
-
-                    <strong>
-                      {percent}%
-                    </strong>
-
-                  </div>
-
-                  <BarChart3
-                    size={20}
-                  />
-
-                </div>
-
-                <div className="attendance-bar">
-
-                  <div
-                    style={{
-                      width: `${percent}%`,
-                    }}
-                  />
-
-                </div>
-
-                <div className="attendance-labels">
-
-                  <span>
-                    Present {presentCount}
-                  </span>
-
-                  <span>
-                    Absent {absentCount}
-                  </span>
-
-                </div>
-
-              </div>
-
-              {/* RECENT */}
-
-              <div className="recent-preview">
-
-                <div className="recent-heading">
-
-                  <span>
-                    Recent Attendance
-                  </span>
-
-                  <button
-                    className="link-btn"
-                    onClick={() =>
-                      setShowAll(!showAll)
-                    }
-                  >
-                    {showAll
-                      ? "Show less"
-                      : "View all"}
-                  </button>
-
-                </div>
-
-                {visibleStudents.map(
-                  (student) => (
-
-                    <div
-                      className="student-row"
-                      key={student.id}
-                    >
-
-                      <div className="student-avatar">
-
-                        {getInitials(
-                          student.name
-                        )}
-
-                      </div>
-
-                      <div>
-
-                        <strong>
-                          {student.name}
-                        </strong>
-
-                        <small>
-                          {student.cls}
-                        </small>
-
-                      </div>
-
-                      <button
-                        className={
-                          student.present
-                            ? "status present"
-                            : "status absent"
-                        }
-                        onClick={() =>
-                          toggleAttendance(
-                            student.id
-                          )
-                        }
-                      >
-
-                        {student.present
-                          ? "Present"
-                          : "Absent"}
-
-                      </button>
-
-                    </div>
-
-                  )
-                )}
-
-              </div>
-
+              <span className="preview-label">Product preview</span>
+              <h2>Tools for everyday school attendance</h2>
+              <p>This is a feature overview, not live school data.</p>
+              <ul className="preview-features">
+                <li><ClipboardCheck size={20}/><span><strong>Attendance</strong><small>Record and review class attendance</small></span></li>
+                <li><BarChart3 size={20}/><span><strong>Reports</strong><small>Follow attendance history and trends</small></span></li>
+                <li><Bell size={20}/><span><strong>Notifications</strong><small>Keep families informed</small></span></li>
+                <li><Users size={20}/><span><strong>Role-based access</strong><small>Dedicated tools for each school role</small></span></li>
+              </ul>
             </div>
 
           </div>
@@ -1576,7 +1204,7 @@ try {
                 <GraduationCap />
               }
               title="Role Based Dashboard"
-              text="Separate dashboards for Admin, Teacher and Student users."
+              text="Role-specific spaces for administrators, teachers, students and parents."
             />
 
           </div>
@@ -1605,7 +1233,7 @@ try {
                 One system.
                 <br />
 
-                Three roles.
+                Four roles.
                 <br />
 
                 Complete control.
@@ -1617,9 +1245,9 @@ try {
             <div className="about-text">
 
               <p>
-                SmartAttendance brings
-                administrators, teachers and
-                students together in one
+                {school.schoolName} brings
+                administrators, teachers, students and
+                parents together in one
                 organized platform.
               </p>
 
@@ -1636,7 +1264,7 @@ try {
                 onClick={openLogin}
               >
 
-                Login to continue
+                Sign In to continue
 
                 <ArrowRight
                   size={17}
@@ -1650,6 +1278,21 @@ try {
 
         </section>
 
+        <section id="support" className="support-section" aria-labelledby="support-title">
+          <div className="support-card">
+            <div>
+              <span className="section-small">Need access?</span>
+              <h2 id="support-title">Your school administrator provides your account credentials.</h2>
+              <p>Choose the role assigned to you when signing in. If you need help accessing your account, contact your school using the details below when available.</p>
+              {(school.email || school.phone) && <div className="support-contacts">
+                {school.email && <a href={`mailto:${school.email}`}>Email {school.email}</a>}
+                {school.phone && <a href={`tel:${school.phone}`}>Call {school.phone}</a>}
+              </div>}
+            </div>
+            <button className="primary-btn" onClick={openLogin}>Sign In <ArrowRight size={18}/></button>
+          </div>
+        </section>
+
       </main>
 
       {/* =====================================================
@@ -1660,25 +1303,20 @@ try {
 
         <div className="footer-container">
 
-          <div className="brand footer-brand">
+            <div className="brand footer-brand">
 
-            <div className="brand-icon">
-
-              <GraduationCap
-                size={22}
-              />
-
-            </div>
+            <div className="brand-icon">{school.logoDataUrl ? <img src={school.logoDataUrl} alt="" /> : <GraduationCap size={22} />}</div>
 
             <div>
 
               <h3>
-                SmartAttendance
+                {school.schoolName}
               </h3>
 
               <span>
-                Attendance Management System
+                Attendance Portal
               </span>
+              {(school.address || school.phone || school.email) && <small className="school-contact">{[school.address, school.phone, school.email].filter(Boolean).join(" · ")}</small>}
 
             </div>
 
@@ -1687,7 +1325,7 @@ try {
           <p>
             © {today.getFullYear()}
             {" "}
-            SmartAttendance.
+            {school.schoolName}.
             All rights reserved.
           </p>
 

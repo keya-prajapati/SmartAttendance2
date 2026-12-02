@@ -1,21 +1,33 @@
 import { useMemo, useState } from "react";
-import { LayoutDashboard, Users, School, ClipboardCheck, FileBarChart, Settings, CalendarCheck, CalendarDays, Megaphone } from "lucide-react";
+import { LayoutDashboard, Users, School, ClipboardCheck, FileBarChart, Settings, CalendarCheck, CalendarDays, Megaphone, ClipboardList, PenLine, BookOpen, Activity, HeartHandshake } from "lucide-react";
 import {
   useDashboardData, summarize, recentRecords, statusToday, pctText, dash,
-  Shell, StatCards, Panel, RecentTable, ErrorBanner, Pill,
+  Shell, StatCards, Panel, RecentTable, ErrorBanner, Pill, useDashboardPage,
 } from "./DashboardShared";
-import { StudentsPage, SettingsPage, buildStaffNotices } from "./DashboardPages";
+import { buildStaffNotices } from "./attendanceNotices";
+import { StudentsPage, SettingsPage } from "./DashboardPages";
 import AnnouncementsPage from "./AnnouncementsPage";
+import { TeacherExamsPage } from "./ExamPages";
+import { TeacherQuizzesPage } from "./QuizPages";
+import { TeacherAssignmentsPage } from "./AssignmentPages";
+import { TeacherMarksPage } from "./MarksPages";
 import { MyClassesPage, TeacherTimetablePage, ImportPage, LectureReportsPage } from "./SchoolPages";
+import { AttendanceInsightsPage, RecoveryPlansPage } from "./AttendanceRecoveryPages";
 
 const NAV = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
   { key: "students", label: "Students", icon: Users },
   { key: "classes", label: "My Classes", icon: School },
   { key: "timetable", label: "My Timetable", icon: CalendarDays },
+  { key: "exams", label: "Exams", icon: ClipboardList },
+  { key: "quizzes", label: "Quizzes", icon: ClipboardList },
+  { key: "assignments", label: "Assignments", icon: BookOpen },
+  { key: "marks", label: "Marks Entry", icon: PenLine },
   { key: "announcements", label: "Announcements", icon: Megaphone },
   { key: "import-attendance", label: "Import Attendance", icon: ClipboardCheck },
   { key: "reports", label: "Reports", icon: FileBarChart },
+  { key: "attendance-insights", label: "AI Attendance Insights", icon: Activity },
+  { key: "recovery-plans", label: "Recovery Plans", icon: HeartHandshake },
   { key: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -24,7 +36,7 @@ export default function TeacherDashboard({ user, onUserChange, onNavigate, onAct
   const data = useDashboardData();
   const { students, records, errors, loading, reload, todayKey } = data;
 
-  const [page, setPage] = useState("overview");
+  const [page, setPage] = useDashboardPage();
   const [scheduledEntry, setScheduledEntry] = useState(null);
   
   const openPage = (p) => { if (p !== "classes") setScheduledEntry(null); setPage(p); onNavigate?.(p); };
@@ -120,9 +132,15 @@ export default function TeacherDashboard({ user, onUserChange, onNavigate, onAct
       {page === "students" && <StudentsPage data={data} isAdmin={false} addOpen={false} setAddOpen={() => {}} />}
       {page === "classes" && <MyClassesPage scheduledEntry={scheduledEntry} onExitSchedule={() => setScheduledEntry(null)} />}
       {page === "timetable" && <TeacherTimetablePage onTakeAttendance={(entry) => { setScheduledEntry(entry); setPage("classes"); }} />}
+      {page === "exams" && <TeacherExamsPage />}
+      {page === "quizzes" && <TeacherQuizzesPage />}
+      {page === "assignments" && <TeacherAssignmentsPage />}
+      {page === "marks" && <TeacherMarksPage />}
       {page === "announcements" && <AnnouncementsPage />}
       {page === "import-attendance" && <ImportPage kind="attendance" onDone={reload} />}
       {page === "reports" && <LectureReportsPage isAdmin={false} />}
+      {page === "attendance-insights" && <AttendanceInsightsPage onOpenCases={() => openPage("recovery-plans")} />}
+      {page === "recovery-plans" && <RecoveryPlansPage />}
       {page === "settings" && <SettingsPage user={user} onUserChange={onUserChange} onLogout={onLogout} />}
     </Shell>
   );
